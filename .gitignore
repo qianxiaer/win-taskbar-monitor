@@ -1,0 +1,58 @@
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pk8
+*.p12
+*.pfx
+*.jks
+*.keystore
+
+# Databases & Logs
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.log
+
+# Build & Dependencies
+node_modules/
+target/
+dist/
+build/
+out/
+release/
+.gradle/
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.next/
+.nuxt/
+.cache/
+
+# Binaries & Packages
+*.exe
+*.msi
+*.dmg
+*.apk
+*.apk.idsig
+*.zip
+*.7z
+*.tar.gz
+*.gguf
+*.onnx
+*.vdex
+*.odex
+*.dex
+
+# IDE & OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
