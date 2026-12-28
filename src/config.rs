@@ -45,6 +45,8 @@ pub struct AppConfig {
     pub show_network: bool,
     pub autostart_initialized: bool,
     pub autostart_enabled: bool,
+    /// 启动后后台静默检查更新（右键菜单可关）
+    pub auto_check_update: bool,
 }
 
 impl Default for AppConfig {
@@ -57,6 +59,7 @@ impl Default for AppConfig {
             show_network: true,
             autostart_initialized: false,
             autostart_enabled: true,
+            auto_check_update: true,
         }
     }
 }

@@ -56,6 +56,8 @@ const CMD_OFFSET_LEFT: usize = 1021;
 const CMD_OFFSET_RIGHT: usize = 1022;
 const CMD_OFFSET_RESET: usize = 1023;
 const CMD_AUTOSTART: usize = 1030;
+const CMD_AUTO_UPDATE: usize = 1040;
+const CMD_CHECK_UPDATE: usize = 1041;
 const CMD_EXIT: usize = 1099;
 
 struct AppState {
@@ -312,6 +314,22 @@ impl AppState {
                     MF_UNCHECKED.0
                 },
             );
+            append_item(
+                menu,
+                CMD_AUTO_UPDATE,
+                "自动检查更新",
+                if self.config.auto_check_update {
+                    MF_CHECKED.0
+                } else {
+                    MF_UNCHECKED.0
+                },
+            );
+            append_item(
+                menu,
+                CMD_CHECK_UPDATE,
+                &format!("检查更新（当前 v{}）", env!("CARGO_PKG_VERSION")),
+                MF_STRING.0,
+            );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             append_item(menu, CMD_EXIT, "退出状态栏监控", MF_STRING.0);
 
@@ -415,6 +433,13 @@ impl AppState {
                     self.config.autostart_initialized = true;
                     save_config(&self.config);
                 }
+            }
+            CMD_AUTO_UPDATE => {
+                self.config.auto_check_update = !self.config.auto_check_update;
+                save_config(&self.config);
+            }
+            CMD_CHECK_UPDATE => {
+                crate::updater::spawn_manual_check(hwnd.0 as isize);
             }
             CMD_EXIT => unsafe {
                 let _ = DestroyWindow(hwnd);
@@ -620,6 +645,11 @@ pub fn run_app(config: AppConfig) -> windows::core::Result<()> {
 
         // Initial positioning
         (*state_ptr).sync_position_and_render(hwnd, true);
+
+        // 启动后后台静默检查更新（配置可关；不阻塞渲染）
+        if (*state_ptr).config.auto_check_update {
+            crate::updater::spawn_auto_check(hwnd.0 as isize);
+        }
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
