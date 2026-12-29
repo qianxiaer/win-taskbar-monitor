@@ -110,6 +110,21 @@ jobs:
           cargo check --locked
           cargo test --locked -- --skip test_metrics_collection --skip test_taskbar_position_calculation
 
+      - name: 安装 NSIS（若未预装）
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v makensis >/dev/null 2>&1 \
+            && [[ ! -x "/c/Program Files (x86)/NSIS/makensis.exe" ]] \
+            && [[ ! -x "/c/Program Files/NSIS/makensis.exe" ]]; then
+            choco install nsis -y --no-progress
+          fi
+          if [[ -x "/c/Program Files (x86)/NSIS/makensis.exe" ]]; then
+            echo 'C:\Program Files (x86)\NSIS' >> "${GITHUB_PATH}"
+          elif [[ -x "/c/Program Files/NSIS/makensis.exe" ]]; then
+            echo 'C:\Program Files\NSIS' >> "${GITHUB_PATH}"
+          fi
+
       - name: 构建 Windows 便携单文件与 NSIS 安装包
         shell: bash
         run: |
@@ -127,18 +142,27 @@ jobs:
           echo "SETUP_NAME=${SETUP_NAME}" >> "${GITHUB_ENV}"
 
           APP_VERSION_4="$(python3 -c 'import os; p = os.environ["RELEASE_VERSION"].split("."); print(".".join((p + ["0", "0", "0", "0"])[:4]))')"
-          MAKENSIS="$(command -v makensis || echo "/c/Program Files (x86)/NSIS/makensis.exe")"
-          if [[ ! -x "${MAKENSIS}" ]]; then
-            echo "::error::未找到 makensis: ${MAKENSIS}" >&2
+          MAKENSIS="$(command -v makensis || true)"
+          if [[ -z "${MAKENSIS}" ]]; then
+            for cand in "/c/Program Files (x86)/NSIS/makensis.exe" "/c/Program Files/NSIS/makensis.exe"; do
+              if [[ -x "${cand}" ]]; then
+                MAKENSIS="${cand}"
+                break
+              fi
+            done
+          fi
+          if [[ -z "${MAKENSIS}" || ! -x "${MAKENSIS}" ]]; then
+            echo "::error::未找到 makensis" >&2
             exit 1
           fi
+          MSYS_NO_PATHCONV=1 "${MAKENSIS}" /VERSION
           EXE_WIN_PATH="$(cygpath -w "$(pwd)/target/release/win-taskbar-monitor.exe")"
           OUT_WIN_PATH="$(cygpath -w "$(pwd)/release-out/${SETUP_NAME}")"
-          MSYS_NO_PATHCONV=1 "${MAKENSIS}" -INPUTCHARSET UTF8 \
-            -DAPP_VERSION="${RELEASE_VERSION}" \
-            -DAPP_VERSION_4="${APP_VERSION_4}" \
-            -DEXE_PATH="${EXE_WIN_PATH}" \
-            -DOUT_FILE="${OUT_WIN_PATH}" \
+          MSYS_NO_PATHCONV=1 "${MAKENSIS}" /INPUTCHARSET UTF8 \
+            /DAPP_VERSION="${RELEASE_VERSION}" \
+            /DAPP_VERSION_4="${APP_VERSION_4}" \
+            /DEXE_PATH="${EXE_WIN_PATH}" \
+            /DOUT_FILE="${OUT_WIN_PATH}" \
             installer/win-taskbar-monitor.nsi
 
       - name: 校验 PE 版本、生成 SHA256SUMS 与 latest.json
