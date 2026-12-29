@@ -1,0 +1,414 @@
+name: Release
+
+# 推送 v* Tag 触发 GitHub Release 发版；workflow_dispatch 仅允许幂等重跑
+# 当前最新版本，禁止重跑旧 Tag 把 latest 降级（见下方版本守卫）。
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要幂等重跑发版的已有 Tag（如 v0.2.0），不得低于现有最新 Release"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - name: 解析并校验 Tag
+        shell: bash
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          set -euo pipefail
+          RELEASE_TAG="${INPUT_TAG:-${GITHUB_REF_NAME}}"
+          if [[ ! "${RELEASE_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "::error::Tag 格式非法: ${RELEASE_TAG}（期望 ^vX.Y.Z 或 ^vX.Y.Z.W）" >&2
+            exit 1
+          fi
+          echo "RELEASE_TAG=${RELEASE_TAG}" >> "${GITHUB_ENV}"
+          echo "RELEASE_VERSION=${RELEASE_TAG#v}" >> "${GITHUB_ENV}"
+
+      - name: 禁止重跑旧 Tag 降级 latest（构建前守卫）
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ALL_TAGS="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq '.[].tag_name' 2>.guard-err.txt)"; then
+            :
+          elif grep -q "HTTP 404" .guard-err.txt; then
+            echo "查询 Release 返回 404（无 Release），放行"
+            ALL_TAGS=""
+          else
+            echo "::error::查询现有 Release 失败，中止发版（fail-closed）：" >&2
+            cat .guard-err.txt >&2
+            exit 1
+          fi
+          rm -f .guard-err.txt
+          export ALL_TAGS
+          python3 - <<'PY'
+          import os, re, sys
+          def parse(t):
+              m = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?", t.strip())
+              if not m:
+                  return None
+              return tuple(int(x) if x else 0 for x in m.groups())
+          cur = parse(os.environ["RELEASE_TAG"])
+          existing = [(parse(t), t.strip()) for t in os.environ.get("ALL_TAGS", "").splitlines() if t.strip()]
+          existing = [(v, t) for v, t in existing if v is not None]
+          if not existing:
+              print(f"现有 Release 无可比版本，本次 {os.environ['RELEASE_TAG']} 放行")
+              sys.exit(0)
+          highest_v, highest_t = max(existing)
+          print(f"现有最高 Release: {highest_t}，本次: {os.environ['RELEASE_TAG']}")
+          if cur < highest_v:
+              print(f"::error::禁止降级发版：{os.environ['RELEASE_TAG']} 低于现有最高 {highest_t}", file=sys.stderr)
+              sys.exit(1)
+          PY
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+          persist-credentials: false
+
+      - name: 校验 Cargo.toml 版本一致性
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, re, sys
+          expected = os.environ["RELEASE_VERSION"]
+          cargo_txt = open("Cargo.toml", encoding="utf-8").read()
+          m = re.search(r'(?ms)^\[package\].*?^version\s*=\s*"([^"]+)"', cargo_txt)
+          cargo = m.group(1) if m else ""
+          print(f"期望 {expected} | Cargo.toml={cargo}")
+          if cargo != expected:
+              print("版本不一致，已中止发版！", file=sys.stderr)
+              sys.exit(1)
+          PY
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable
+        with:
+          toolchain: stable
+
+      - name: Rust 检查与纯逻辑单元测试（发版前门禁）
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo check --locked
+          cargo test --locked -- --skip test_metrics_collection --skip test_taskbar_position_calculation
+
+      - name: 构建 Windows 便携单文件与 NSIS 安装包
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf release-out && mkdir -p release-out
+          cargo build --release --locked
+          EXE_SRC="target/release/win-taskbar-monitor.exe"
+          if [[ ! -f "${EXE_SRC}" ]]; then
+            echo "::error::未找到编译产物: ${EXE_SRC}" >&2
+            exit 1
+          fi
+          cp -f "${EXE_SRC}" release-out/win-taskbar-monitor.exe
+
+          SETUP_NAME="win-taskbar-monitor-v${RELEASE_VERSION}-windows-x64-setup.exe"
+          echo "SETUP_NAME=${SETUP_NAME}" >> "${GITHUB_ENV}"
+
+          APP_VERSION_4="$(python3 -c 'import os; p = os.environ["RELEASE_VERSION"].split("."); print(".".join((p + ["0", "0", "0", "0"])[:4]))')"
+          MAKENSIS="$(command -v makensis || echo "/c/Program Files (x86)/NSIS/makensis.exe")"
+          if [[ ! -x "${MAKENSIS}" ]]; then
+            echo "::error::未找到 makensis: ${MAKENSIS}" >&2
+            exit 1
+          fi
+          EXE_WIN_PATH="$(cygpath -w "$(pwd)/target/release/win-taskbar-monitor.exe")"
+          OUT_WIN_PATH="$(cygpath -w "$(pwd)/release-out/${SETUP_NAME}")"
+          MSYS_NO_PATHCONV=1 "${MAKENSIS}" -INPUTCHARSET UTF8 \
+            -DAPP_VERSION="${RELEASE_VERSION}" \
+            -DAPP_VERSION_4="${APP_VERSION_4}" \
+            -DEXE_PATH="${EXE_WIN_PATH}" \
+            -DOUT_FILE="${OUT_WIN_PATH}" \
+            installer/win-taskbar-monitor.nsi
+
+      - name: 校验 PE 版本、生成 SHA256SUMS 与 latest.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, os, re, struct, sys
+          from datetime import datetime, timezone
+
+          version, tag = os.environ["RELEASE_VERSION"], os.environ["RELEASE_TAG"]
+          setup = os.environ["SETUP_NAME"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          parts = [int(x) for x in version.split(".")]
+          expected = tuple((parts + [0, 0, 0, 0])[:4])
+
+          def pe_info(path):
+              data = open(path, "rb").read()
+              if len(data) < 64 or data[:2] != b"MZ":
+                  raise ValueError(f"{path}: 缺少 MZ 头")
+              pe = struct.unpack_from("<I", data, 0x3C)[0]
+              if data[pe:pe+4] != b"PE\0\0":
+                  raise ValueError(f"{path}: 缺少 PE 签名")
+              machine = struct.unpack_from("<H", data, pe + 4)[0]
+              num_sec = struct.unpack_from("<H", data, pe + 6)[0]
+              opt_size = struct.unpack_from("<H", data, pe + 20)[0]
+              opt = pe + 24
+              magic = struct.unpack_from("<H", data, opt)[0]
+              dd = opt + (112 if magic == 0x20B else 96)
+              rsrc_rva, rsrc_size = struct.unpack_from("<II", data, dd + 16)
+              if not rsrc_rva or not rsrc_size:
+                  raise ValueError(f"{path}: 缺少资源表")
+              secs = []
+              for i in range(num_sec):
+                  o = opt + opt_size + i * 40
+                  vsize, vaddr, rsize, roff = struct.unpack_from("<IIII", data, o + 8)
+                  secs.append((vaddr, vsize, roff, rsize))
+              def rva2off(rva):
+                  for vaddr, vsize, roff, rsize in secs:
+                      if vaddr <= rva < vaddr + max(vsize, rsize) and rva - vaddr < rsize:
+                          return roff + (rva - vaddr)
+                  raise ValueError("无法映射 RVA")
+              base = rva2off(rsrc_rva)
+              def entries(rel):
+                  named, ids = struct.unpack_from("<HH", data, base + rel + 12)
+                  return [struct.unpack_from("<II", data, base + rel + 16 + i * 8) for i in range(named + ids)]
+              ver_sub = next((o & 0x7FFFFFFF for nid, o in entries(0) if nid == 16 and o & 0x80000000), None)
+              lang_sub = next((o & 0x7FFFFFFF for _, o in entries(ver_sub) if o & 0x80000000), None) if ver_sub is not None else None
+              de = next((o for _, o in entries(lang_sub) if not o & 0x80000000), None) if lang_sub is not None else None
+              if de is None:
+                  raise ValueError(f"{path}: 缺少 RT_VERSION")
+              ver_rva, ver_len = struct.unpack_from("<II", data, base + de)
+              blob = data[rva2off(ver_rva):rva2off(ver_rva) + ver_len]
+              for pos in range(0, len(blob) - 52, 4):
+                  if struct.unpack_from("<I", blob, pos)[0] == 0xFEEF04BD:
+                      ms, ls = struct.unpack_from("<II", blob, pos + 8)
+                      return machine, (ms >> 16, ms & 0xFFFF, ls >> 16, ls & 0xFFFF)
+              raise ValueError(f"{path}: 未找到 VS_FIXEDFILEINFO")
+
+          exe_machine, exe_ver = pe_info("release-out/win-taskbar-monitor.exe")
+          print(f"PE 校验 win-taskbar-monitor.exe: arch=0x{exe_machine:04x} 嵌入={exe_ver} 期望={expected}")
+          if exe_machine != 0x8664 or exe_ver != expected:
+              print("::error::win-taskbar-monitor.exe 架构或 PE 版本不匹配", file=sys.stderr)
+              sys.exit(1)
+
+          setup_machine, setup_ver = pe_info(f"release-out/{setup}")
+          print(f"PE 校验 {setup}: arch=0x{setup_machine:04x} 嵌入={setup_ver} 期望={expected}")
+          if setup_machine not in (0x8664, 0x014C) or setup_ver != expected:
+              print(f"::error::{setup} 架构或 PE 版本不匹配", file=sys.stderr)
+              sys.exit(1)
+
+          def sha256(path):
+              h = hashlib.sha256()
+              with open(path, "rb") as f:
+                  for chunk in iter(lambda: f.read(1 << 20), b""):
+                      h.update(chunk)
+              return h.hexdigest()
+
+          with open("release-out/SHA256SUMS.txt", "w", encoding="utf-8", newline="\n") as f:
+              for name in ["win-taskbar-monitor.exe", setup]:
+                  f.write(f"{sha256(f'release-out/{name}')}  {name}\n")
+
+          notes = f"win-taskbar-monitor {tag} 正式发布。\n"
+          if os.path.isfile("CHANGELOG.md"):
+              text = open("CHANGELOG.md", encoding="utf-8").read()
+              m = re.search(rf"(?ms)^##\s+v?{re.escape(version)}\b[^\n]*\n(.*?)(?=^##\s+|\Z)", text)
+              if m and m.group(1).strip():
+                  notes = m.group(1).strip() + "\n"
+          open(".release-notes.md", "w", encoding="utf-8", newline="\n").write(notes)
+
+          assets = []
+          for name in ["win-taskbar-monitor.exe", setup, "SHA256SUMS.txt"]:
+              path = f"release-out/{name}"
+              assets.append({
+                  "name": name,
+                  "size": os.path.getsize(path),
+                  "sha256": sha256(path),
+                  "browser_download_url": f"https://github.com/{repo}/releases/download/{tag}/{name}",
+              })
+          manifest = {
+              "tag_name": tag,
+              "version": version,
+              "name": f"win-taskbar-monitor {tag}",
+              "body": notes.strip(),
+              "html_url": f"https://github.com/{repo}/releases/tag/{tag}",
+              "draft": False,
+              "prerelease": False,
+              "published_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "assets": assets,
+          }
+          with open("release-out/latest.json", "w", encoding="utf-8", newline="\n") as f:
+              json.dump(manifest, f, ensure_ascii=False, indent=2)
+              f.write("\n")
+          print(json.dumps(manifest, ensure_ascii=False, indent=2))
+          PY
+          cat release-out/SHA256SUMS.txt
+          ls -la release-out
+
+      - name: 禁止重跑旧 Tag 降级 latest（发布前复查）
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ALL_TAGS="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq '.[].tag_name' 2>.guard-err.txt)"; then
+            :
+          elif grep -q "HTTP 404" .guard-err.txt; then
+            echo "查询 Release 返回 404（无 Release），放行"
+            ALL_TAGS=""
+          else
+            echo "::error::查询现有 Release 失败，中止发版（fail-closed）：" >&2
+            cat .guard-err.txt >&2
+            exit 1
+          fi
+          rm -f .guard-err.txt
+          export ALL_TAGS
+          python3 - <<'PY'
+          import os, re, sys
+          def parse(t):
+              m = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?", t.strip())
+              if not m:
+                  return None
+              return tuple(int(x) if x else 0 for x in m.groups())
+          cur = parse(os.environ["RELEASE_TAG"])
+          existing = [(parse(t), t.strip()) for t in os.environ.get("ALL_TAGS", "").splitlines() if t.strip()]
+          existing = [(v, t) for v, t in existing if v is not None]
+          if not existing:
+              print(f"现有 Release 无可比版本，本次 {os.environ['RELEASE_TAG']} 放行")
+              sys.exit(0)
+          highest_v, highest_t = max(existing)
+          print(f"现有最高 Release: {highest_t}，本次: {os.environ['RELEASE_TAG']}")
+          if cur < highest_v:
+              print(f"::error::禁止降级发版：{os.environ['RELEASE_TAG']} 低于现有最高 {highest_t}", file=sys.stderr)
+              sys.exit(1)
+          PY
+
+      - name: 发布 GitHub Release（draft 备齐资产后转正式并切 latest，幂等）
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for f in release-out/win-taskbar-monitor.exe "release-out/${SETUP_NAME}" release-out/SHA256SUMS.txt release-out/latest.json; do
+            if [[ ! -s "${f}" ]]; then
+              echo "::error::待发布资产缺失或为空: ${f}" >&2
+              exit 1
+            fi
+          done
+          if gh release view "${RELEASE_TAG}" --json isDraft >/dev/null 2>.release-err.txt; then
+            echo "Release ${RELEASE_TAG} 已存在，转回 draft 后覆盖资产"
+            gh release edit "${RELEASE_TAG}" --title "win-taskbar-monitor ${RELEASE_TAG}" --notes-file .release-notes.md --draft --prerelease=false
+          elif grep -qi "not found" .release-err.txt; then
+            echo "Release ${RELEASE_TAG} 不存在，创建 draft"
+            gh release create "${RELEASE_TAG}" --title "win-taskbar-monitor ${RELEASE_TAG}" --notes-file .release-notes.md --draft --verify-tag
+          else
+            echo "::error::查询 Release ${RELEASE_TAG} 失败，中止发布（fail-closed）：" >&2
+            cat .release-err.txt >&2
+            exit 1
+          fi
+          rm -f .release-err.txt
+          gh release upload "${RELEASE_TAG}" \
+            release-out/win-taskbar-monitor.exe \
+            "release-out/${SETUP_NAME}" \
+            release-out/SHA256SUMS.txt \
+            release-out/latest.json \
+            --clobber
+          ASSETS_JSON="$(gh release view "${RELEASE_TAG}" --json assets)"
+          export ASSETS_JSON
+          python3 - <<'PY'
+          import json, os, sys
+          want = ["win-taskbar-monitor.exe", os.environ["SETUP_NAME"], "SHA256SUMS.txt", "latest.json"]
+          assets = {a["name"]: a for a in json.loads(os.environ["ASSETS_JSON"]).get("assets") or []}
+          for name in want:
+              local_size = os.path.getsize(f"release-out/{name}")
+              remote = assets.get(name)
+              if remote is None or remote.get("size") != local_size:
+                  print(f"::error::draft 资产核对失败 {name}: 本地 {local_size} 字节，远端 {remote}", file=sys.stderr)
+                  sys.exit(1)
+              print(f"draft 资产核对 {name}: {local_size} 字节 OK")
+          PY
+          gh release edit "${RELEASE_TAG}" --draft=false --prerelease=false --latest
+
+      - name: 匿名自检 latest.json 入口与资产哈希
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, os, re, sys, time, urllib.request
+
+          repo, tag, version = os.environ["GITHUB_REPOSITORY"], os.environ["RELEASE_TAG"], os.environ["RELEASE_VERSION"]
+          setup = os.environ["SETUP_NAME"]
+          manifest_url = f"https://github.com/{repo}/releases/latest/download/latest.json"
+          want = ["win-taskbar-monitor.exe", setup, "SHA256SUMS.txt"]
+
+          def fetch(url):
+              req = urllib.request.Request(url, headers={"Cache-Control": "no-store", "User-Agent": "win-taskbar-monitor-release-selfcheck"})
+              return urllib.request.urlopen(req, timeout=120)
+
+          last_err = None
+          for attempt in range(1, 6):
+              try:
+                  with fetch(manifest_url) as r:
+                      data = json.load(r)
+                  if data.get("tag_name") != tag:
+                      raise ValueError(f"latest.json tag={data.get('tag_name')}，期望 {tag}（可能 CDN 未刷新）")
+                  if data.get("version") != version:
+                      raise ValueError(f"latest.json version={data.get('version')}，期望 {version}")
+                  assets = {a.get("name"): a for a in data.get("assets") or []}
+                  downloaded = {}
+                  for name in want:
+                      a = assets.get(name)
+                      if not a:
+                          raise ValueError(f"latest.json 缺少资产 {name}，现有 {sorted(assets)}")
+                      expected_sha = (a.get("sha256") or "").lower()
+                      if not re.fullmatch(r"[0-9a-f]{64}", expected_sha):
+                          raise ValueError(f"{name} 在 manifest 中缺少合法 sha256: {expected_sha!r}")
+                      url = a.get("browser_download_url") or ""
+                      expected_url = f"https://github.com/{repo}/releases/download/{tag}/{name}"
+                      if url != expected_url:
+                          raise ValueError(f"{name} 下载地址异常: {url}")
+                      h, size = hashlib.sha256(), 0
+                      chunks = [] if name == "SHA256SUMS.txt" else None
+                      with fetch(url) as r:
+                          for chunk in iter(lambda: r.read(1 << 20), b""):
+                              h.update(chunk)
+                              size += len(chunk)
+                              if chunks is not None:
+                                  chunks.append(chunk)
+                      if h.hexdigest() != expected_sha:
+                          raise ValueError(f"{name} sha256 不一致: 实下载 {h.hexdigest()}，manifest {expected_sha}")
+                      if a.get("size") is not None and size != a["size"]:
+                          raise ValueError(f"{name} 大小不一致: 实下载 {size}，manifest {a['size']}")
+                      if chunks is not None:
+                          downloaded[name] = b"".join(chunks).decode("utf-8")
+                      print(f"匿名自检 {name}: {size} 字节 sha256 与 manifest 一致")
+                  sums_lines = {}
+                  for line in downloaded["SHA256SUMS.txt"].splitlines():
+                      m = re.match(r"^([0-9a-fA-F]{64})\s+\*?(.+)$", line.strip())
+                      if m:
+                          sums_lines[m.group(2).strip()] = m.group(1).lower()
+                  exe_manifest_sha = assets["win-taskbar-monitor.exe"]["sha256"].lower()
+                  if sums_lines.get("win-taskbar-monitor.exe") != exe_manifest_sha:
+                      raise ValueError("SHA256SUMS.txt 中 win-taskbar-monitor.exe 摘要与 latest.json 不一致")
+                  print(f"latest.json 自检通过: tag={tag}, version={version}")
+                  sys.exit(0)
+              except Exception as e:
+                  last_err = e
+                  print(f"第 {attempt}/5 次自检未通过: {e}", file=sys.stderr)
+                  if attempt < 5:
+                      time.sleep(10)
+          print(f"::error::latest.json 匿名自检失败: {last_err}", file=sys.stderr)
+          sys.exit(1)
+          PY
