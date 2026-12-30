@@ -9,8 +9,6 @@
 
 架构与功能细节见 [ARCHIVE.md](ARCHIVE.md)。
 
-> 本仓库由自建 Gitea 迁移至 GitHub（快照迁移，历史未保留）。
-
 ## 检查更新
 
 - 启动后后台静默检查 GitHub Releases 最新版，有新版弹窗询问，确认后自动下载、校验（SHA256SUMS + PE 版本）、热替换 exe 并重启；失败保持当前版本不变。
