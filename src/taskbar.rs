@@ -26,6 +26,7 @@ pub struct TaskbarState {
     pub tray_hwnd: HWND,
     pub tray_rect: RECT,
     pub notify_rect: RECT,
+    pub monitor_rect: RECT,
     pub left_obstacle_right: i32,
     pub left_zone_limit: i32,
     pub dpi: u32,
@@ -140,6 +141,7 @@ fn is_fullscreen_foreground(monitor_rect: RECT, hmon: HMONITOR, tray_hwnd: HWND)
                 | "ApplicationManager_DesktopShellWindow"
                 | "Windows.UI.Input.InputSite.WindowClass"
                 | "WinTaskbarMonitorClass"
+                | "WinTaskbarMonitorFlyoutClass"
         ) {
             return false;
         }
@@ -190,6 +192,7 @@ fn is_system_overlay_class(cls: &str) -> bool {
             | "Progman"
             | "WorkerW"
             | "WinTaskbarMonitorClass"
+            | "WinTaskbarMonitorFlyoutClass"
             | "XamlExplorerHostIslandWindow"
             | "Windows.UI.Core.CoreWindow"
             | "TopLevelWindowForOverflowXamlIsland"
@@ -418,6 +421,7 @@ pub fn query_taskbar_state(own_hwnd: HWND) -> Option<TaskbarState> {
             tray_hwnd,
             tray_rect,
             notify_rect,
+            monitor_rect,
             left_obstacle_right,
             left_zone_limit,
             dpi,
@@ -525,6 +529,12 @@ mod tests {
             notify_rect: RECT {
                 left: 1608,
                 top: 1032,
+                right: 1920,
+                bottom: 1080,
+            },
+            monitor_rect: RECT {
+                left: 0,
+                top: 0,
                 right: 1920,
                 bottom: 1080,
             },

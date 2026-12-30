@@ -3,6 +3,8 @@
 #[cfg(windows)]
 mod config;
 #[cfg(windows)]
+mod flyout;
+#[cfg(windows)]
 mod metrics;
 #[cfg(windows)]
 mod renderer;

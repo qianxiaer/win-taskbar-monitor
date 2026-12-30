@@ -12,21 +12,25 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DispatchMessageW, GetCursorPos, GetMessageW, GetWindowLongPtrW, HWND_TOPMOST, IDC_HAND,
-    LoadCursorW, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG,
-    PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SW_HIDE,
-    SW_SHOWNORMAL, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSENDCHANGING,
-    SWP_NOSIZE, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
-    TranslateMessage, WM_APP, WM_CONTEXTMENU, WM_CREATE, WM_DESTROY, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCREATE, WM_NULL, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER,
-    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
-    GWLP_USERDATA, CREATESTRUCTW,
+    AppendMenuW, CREATESTRUCTW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
+    DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetCursorPos, GetMessageW, GetWindowLongPtrW,
+    HWND_TOPMOST, IDC_HAND, KillTimer, LoadCursorW, MF_CHECKED, MF_GRAYED, MF_SEPARATOR,
+    MF_STRING, MF_UNCHECKED, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
+    RegisterWindowMessageW, SW_HIDE, SW_SHOWNORMAL, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSENDCHANGING, SWP_NOSIZE, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    TrackPopupMenu, TranslateMessage, WM_APP, WM_CONTEXTMENU, WM_CREATE, WM_DESTROY,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCREATE, WM_NULL, WM_RBUTTONUP,
+    WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::config::{
     AppConfig, DockSide, LayoutMode, get_autostart_enabled, save_config, set_autostart,
+};
+use crate::flyout::{
+    FlyoutPlacement, FlyoutWindow, MetricsHistory, compute_flyout_placement, ease_out_cubic,
+    is_cursor_in_hover_zone, pt_in_rect,
 };
 use crate::metrics::{MetricsSnapshot, start_metrics_thread};
 use crate::renderer::TaskbarRenderer;
@@ -36,9 +40,18 @@ use crate::taskbar::{
 };
 
 pub const WM_APP_METRICS: u32 = WM_APP + 1;
+const WM_APP_FLYOUT_MENU: u32 = WM_APP + 2;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_ID: usize = 1;
 const TIMER_MS: u32 = 150;
+const HOVER_TIMER_ID: usize = 2;
+const HOVER_POLL_MS: u32 = 50;
+const ANIM_FRAME_MS: u32 = 16;
+const SHOW_DELAY: Duration = Duration::from_millis(120);
+const HIDE_GRACE: Duration = Duration::from_millis(260);
+const OPEN_ANIM_DUR: Duration = Duration::from_millis(140);
+const CLOSE_ANIM_DUR: Duration = Duration::from_millis(100);
+const SLIDE_OFFSET_DIP: f32 = 6.0;
 const HIDE_DEBOUNCE: Duration = Duration::from_millis(450);
 const THEME_POLL_INTERVAL: Duration = Duration::from_secs(5);
 const TASKMGR_DEBOUNCE: Duration = Duration::from_millis(500);
@@ -49,6 +62,8 @@ const CMD_LAYOUT_SINGLE: usize = 1002;
 const CMD_TOGGLE_NETWORK: usize = 1003;
 const CMD_DOCK_LEFT: usize = 1004;
 const CMD_DOCK_RIGHT: usize = 1005;
+const CMD_LAYOUT_MINI: usize = 1006;
+const CMD_TOGGLE_FLYOUT: usize = 1007;
 const CMD_RATE_1000: usize = 1011;
 const CMD_RATE_2000: usize = 1012;
 const CMD_RATE_5000: usize = 1013;
@@ -60,11 +75,27 @@ const CMD_AUTO_UPDATE: usize = 1040;
 const CMD_CHECK_UPDATE: usize = 1041;
 const CMD_EXIT: usize = 1099;
 
+#[derive(Debug, Clone, Copy)]
+enum FlyoutPhase {
+    Closed,
+    PendingOpen(Instant),
+    Opening { started: Instant },
+    Open { leave_since: Option<Instant> },
+    Closing { started: Instant, from_alpha: u8 },
+}
+
 struct AppState {
     config: AppConfig,
     refresh_ms_atomic: Arc<AtomicU64>,
     shared_metrics: Arc<RwLock<MetricsSnapshot>>,
+    history: MetricsHistory,
     renderer: TaskbarRenderer,
+    flyout: FlyoutWindow,
+    flyout_phase: FlyoutPhase,
+    hover_timer_ms: Option<u32>,
+    flyout_placement: Option<FlyoutPlacement>,
+    last_tb_dpi: u32,
+    last_monitor_rect: RECT,
     hovered: bool,
     tracking_leave: bool,
     lbutton_down: bool,
@@ -94,6 +125,7 @@ impl AppState {
     }
 
     fn handle_hidden_tick(&mut self, hwnd: HWND) {
+        self.force_hide_flyout(hwnd);
         if !self.visible {
             return;
         }
@@ -106,7 +138,238 @@ impl AppState {
         }
     }
 
-    fn sync_position_and_render(&mut self, hwnd: HWND, force_redraw: bool) {
+    fn set_hover_timer(&mut self, hwnd: HWND, interval_ms: Option<u32>) {
+        if self.hover_timer_ms == interval_ms {
+            return;
+        }
+        unsafe {
+            if self.hover_timer_ms.is_some() {
+                let _ = KillTimer(hwnd, HOVER_TIMER_ID);
+            }
+            if let Some(ms) = interval_ms {
+                SetTimer(hwnd, HOVER_TIMER_ID, ms, None);
+            }
+        }
+        self.hover_timer_ms = interval_ms;
+    }
+
+    fn force_hide_flyout(&mut self, hwnd: HWND) {
+        if !matches!(self.flyout_phase, FlyoutPhase::Closed) {
+            self.flyout.hide();
+            self.flyout_phase = FlyoutPhase::Closed;
+            self.flyout_placement = None;
+        }
+        self.set_hover_timer(hwnd, None);
+    }
+
+    fn compute_anim_state(&self, now: Instant) -> (u8, i32) {
+        let scale = self.last_tb_dpi.max(96) as f32 / 96.0;
+        let max_slide = (SLIDE_OFFSET_DIP * scale).round() as i32;
+        let sign = if self.flyout_placement.map(|p| p.flipped_below).unwrap_or(false) {
+            -1
+        } else {
+            1
+        };
+
+        match self.flyout_phase {
+            FlyoutPhase::Opening { started } => {
+                let raw = (now.duration_since(started).as_secs_f32()
+                    / OPEN_ANIM_DUR.as_secs_f32())
+                .clamp(0.0, 1.0);
+                let eased = ease_out_cubic(raw);
+                let alpha = (eased * 255.0).round() as u8;
+                let offset = ((1.0 - eased) * max_slide as f32).round() as i32 * sign;
+                (alpha, offset)
+            }
+            FlyoutPhase::Open { .. } => (255, 0),
+            FlyoutPhase::Closing {
+                started,
+                from_alpha,
+            } => {
+                let raw = (now.duration_since(started).as_secs_f32()
+                    / CLOSE_ANIM_DUR.as_secs_f32())
+                .clamp(0.0, 1.0);
+                let alpha = ((1.0 - raw) * from_alpha as f32).round() as u8;
+                let offset = (raw * (max_slide / 2) as f32).round() as i32 * sign;
+                (alpha, offset)
+            }
+            FlyoutPhase::Closed | FlyoutPhase::PendingOpen(_) => (0, 0),
+        }
+    }
+
+    fn present_flyout_frame(&self, now: Instant) {
+        if let Some(placement) = self.flyout_placement {
+            let (alpha, dy) = self.compute_anim_state(now);
+            let pt = POINT {
+                x: placement.window_rect.left,
+                y: placement.window_rect.top + dy,
+            };
+            let _ = self.flyout.present_at(pt, alpha);
+        }
+    }
+
+    fn refresh_flyout_content(&mut self, snap: &MetricsSnapshot) {
+        if !matches!(
+            self.flyout_phase,
+            FlyoutPhase::Opening { .. } | FlyoutPhase::Open { .. } | FlyoutPhase::Closing { .. }
+        ) {
+            return;
+        }
+        let placement = compute_flyout_placement(
+            self.last_rect,
+            self.last_monitor_rect,
+            self.last_tb_dpi,
+        );
+        self.flyout_placement = Some(placement);
+        if self
+            .flyout
+            .render_surface(
+                self.last_tb_dpi,
+                self.is_light_theme,
+                self.config.refresh_ms,
+                snap,
+                &self.history,
+            )
+            .is_ok()
+        {
+            self.present_flyout_frame(Instant::now());
+        }
+    }
+
+    fn open_flyout(&mut self, hwnd: HWND, now: Instant) {
+        let snap = self
+            .shared_metrics
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let placement = compute_flyout_placement(
+            self.last_rect,
+            self.last_monitor_rect,
+            self.last_tb_dpi,
+        );
+        self.flyout_placement = Some(placement);
+        if self
+            .flyout
+            .render_surface(
+                self.last_tb_dpi,
+                self.is_light_theme,
+                self.config.refresh_ms,
+                &snap,
+                &self.history,
+            )
+            .is_ok()
+        {
+            self.flyout_phase = FlyoutPhase::Opening { started: now };
+            self.present_flyout_frame(now);
+            self.flyout.show_no_activate();
+            self.flyout.ensure_topmost();
+            self.set_hover_timer(hwnd, Some(ANIM_FRAME_MS));
+        }
+    }
+
+    fn tick_hover_and_flyout(&mut self, hwnd: HWND) {
+        if !self.visible
+            || self.menu_open
+            || !self.config.show_hover_flyout
+            || is_taskbar_flyout_active()
+        {
+            self.force_hide_flyout(hwnd);
+            return;
+        }
+
+        let mut pt = POINT::default();
+        if unsafe { GetCursorPos(&mut pt) }.is_err() {
+            return;
+        }
+
+        let now = Instant::now();
+        let in_bar = pt_in_rect(pt, self.last_rect);
+        if in_bar != self.hovered {
+            self.hovered = in_bar;
+            self.sync_position_and_render(hwnd, true, false);
+        }
+
+        let active_card = match self.flyout_phase {
+            FlyoutPhase::Opening { .. }
+            | FlyoutPhase::Open { .. }
+            | FlyoutPhase::Closing { .. } => self.flyout_placement.map(|p| p.card_rect),
+            _ => None,
+        };
+        let in_zone = is_cursor_in_hover_zone(pt, self.last_rect, active_card);
+
+        match self.flyout_phase {
+            FlyoutPhase::Closed => {
+                if in_bar {
+                    self.flyout_phase = FlyoutPhase::PendingOpen(now);
+                    self.set_hover_timer(hwnd, Some(HOVER_POLL_MS));
+                } else {
+                    self.set_hover_timer(hwnd, None);
+                }
+            }
+            FlyoutPhase::PendingOpen(since) => {
+                if !in_bar {
+                    self.flyout_phase = FlyoutPhase::Closed;
+                    self.set_hover_timer(hwnd, None);
+                } else if now.duration_since(since) >= SHOW_DELAY {
+                    self.open_flyout(hwnd, now);
+                }
+            }
+            FlyoutPhase::Opening { started } => {
+                if !in_zone {
+                    let (cur_alpha, _) = self.compute_anim_state(now);
+                    self.flyout_phase = FlyoutPhase::Closing {
+                        started: now,
+                        from_alpha: cur_alpha.max(1),
+                    };
+                    self.present_flyout_frame(now);
+                    self.set_hover_timer(hwnd, Some(ANIM_FRAME_MS));
+                } else if now.duration_since(started) >= OPEN_ANIM_DUR {
+                    self.flyout_phase = FlyoutPhase::Open { leave_since: None };
+                    self.present_flyout_frame(now);
+                    self.set_hover_timer(hwnd, Some(HOVER_POLL_MS));
+                } else {
+                    self.present_flyout_frame(now);
+                }
+            }
+            FlyoutPhase::Open { leave_since } => {
+                if in_zone {
+                    if leave_since.is_some() {
+                        self.flyout_phase = FlyoutPhase::Open { leave_since: None };
+                    }
+                } else {
+                    match leave_since {
+                        None => {
+                            self.flyout_phase = FlyoutPhase::Open {
+                                leave_since: Some(now),
+                            };
+                        }
+                        Some(since) if now.duration_since(since) >= HIDE_GRACE => {
+                            self.flyout_phase = FlyoutPhase::Closing {
+                                started: now,
+                                from_alpha: 255,
+                            };
+                            self.present_flyout_frame(now);
+                            self.set_hover_timer(hwnd, Some(ANIM_FRAME_MS));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            FlyoutPhase::Closing { started, .. } => {
+                if in_zone {
+                    self.flyout_phase = FlyoutPhase::Opening { started: now };
+                    self.present_flyout_frame(now);
+                    self.set_hover_timer(hwnd, Some(ANIM_FRAME_MS));
+                } else if now.duration_since(started) >= CLOSE_ANIM_DUR {
+                    self.force_hide_flyout(hwnd);
+                } else {
+                    self.present_flyout_frame(now);
+                }
+            }
+        }
+    }
+
+    fn sync_position_and_render(&mut self, hwnd: HWND, force_redraw: bool, push_history: bool) {
         let Some(tb) = query_taskbar_state(hwnd) else {
             self.handle_hidden_tick(hwnd);
             return;
@@ -117,6 +380,8 @@ impl AppState {
             return;
         }
         self.hide_since = None;
+        self.last_tb_dpi = tb.dpi;
+        self.last_monitor_rect = tb.monitor_rect;
 
         let theme_changed = self.refresh_theme(false);
         let (w_px, h_px) =
@@ -133,12 +398,22 @@ impl AppState {
             || target_rect.right != self.last_rect.right
             || target_rect.bottom != self.last_rect.bottom;
 
-        if force_redraw || rect_changed || theme_changed || !self.visible {
-            let snap = self
+        let need_snap = push_history || force_redraw || rect_changed || theme_changed || !self.visible;
+        let snap = if need_snap {
+            let s = self
                 .shared_metrics
                 .read()
                 .map(|g| g.clone())
                 .unwrap_or_default();
+            if push_history {
+                self.history.push(&s);
+            }
+            Some(s)
+        } else {
+            None
+        };
+
+        if let Some(ref snap) = snap {
             if self
                 .renderer
                 .render_and_present(
@@ -149,12 +424,13 @@ impl AppState {
                     self.hovered,
                     self.config.layout,
                     self.config.show_network,
-                    &snap,
+                    snap,
                 )
                 .is_ok()
             {
                 self.last_rect = target_rect;
             }
+            self.refresh_flyout_content(snap);
         }
 
         unsafe {
@@ -162,19 +438,24 @@ impl AppState {
                 let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                 self.visible = true;
             }
-            if !self.menu_open
-                && !is_taskbar_flyout_active()
-                && !is_above_window(hwnd, tb.tray_hwnd)
-            {
-                let _ = SetWindowPos(
-                    hwnd,
-                    HWND_TOPMOST,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOSENDCHANGING,
-                );
+            if !self.menu_open && !is_taskbar_flyout_active() {
+                if !is_above_window(hwnd, tb.tray_hwnd) {
+                    let _ = SetWindowPos(
+                        hwnd,
+                        HWND_TOPMOST,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOSENDCHANGING,
+                    );
+                }
+                if !matches!(
+                    self.flyout_phase,
+                    FlyoutPhase::Closed | FlyoutPhase::PendingOpen(_)
+                ) {
+                    self.flyout.ensure_topmost();
+                }
             }
         }
     }
@@ -183,6 +464,7 @@ impl AppState {
         if self.menu_open {
             return;
         }
+        self.force_hide_flyout(hwnd);
         unsafe {
             let Ok(menu) = CreatePopupMenu() else {
                 return;
@@ -207,6 +489,16 @@ impl AppState {
 
             append_item(
                 menu,
+                CMD_LAYOUT_MINI,
+                "极简模式（内存 + CPU温度）",
+                if self.config.layout == LayoutMode::Mini {
+                    MF_CHECKED.0
+                } else {
+                    MF_UNCHECKED.0
+                },
+            );
+            append_item(
+                menu,
                 CMD_LAYOUT_COMPACT,
                 "双行紧凑模式",
                 if self.config.layout == LayoutMode::Compact {
@@ -225,11 +517,22 @@ impl AppState {
                     MF_UNCHECKED.0
                 },
             );
+            let net_checked = if self.config.show_network {
+                MF_CHECKED.0
+            } else {
+                MF_UNCHECKED.0
+            };
+            let net_flags = if self.config.layout == LayoutMode::Mini {
+                net_checked | MF_GRAYED.0
+            } else {
+                net_checked
+            };
+            append_item(menu, CMD_TOGGLE_NETWORK, "显示网络速度（完整模式）", net_flags);
             append_item(
                 menu,
-                CMD_TOGGLE_NETWORK,
-                "显示网络速度",
-                if self.config.show_network {
+                CMD_TOGGLE_FLYOUT,
+                "悬停显示详情框",
+                if self.config.show_hover_flyout {
                     MF_CHECKED.0
                 } else {
                     MF_UNCHECKED.0
@@ -371,30 +674,47 @@ impl AppState {
             CMD_OPEN_TASKMGR => {
                 self.trigger_open_task_manager();
             }
+            CMD_LAYOUT_MINI => {
+                self.force_hide_flyout(hwnd);
+                self.config.layout = LayoutMode::Mini;
+                save_config(&self.config);
+                self.sync_position_and_render(hwnd, true, false);
+            }
             CMD_LAYOUT_COMPACT => {
+                self.force_hide_flyout(hwnd);
                 self.config.layout = LayoutMode::Compact;
                 save_config(&self.config);
-                self.sync_position_and_render(hwnd, true);
+                self.sync_position_and_render(hwnd, true, false);
             }
             CMD_LAYOUT_SINGLE => {
+                self.force_hide_flyout(hwnd);
                 self.config.layout = LayoutMode::Single;
                 save_config(&self.config);
-                self.sync_position_and_render(hwnd, true);
+                self.sync_position_and_render(hwnd, true, false);
             }
             CMD_TOGGLE_NETWORK => {
                 self.config.show_network = !self.config.show_network;
                 save_config(&self.config);
-                self.sync_position_and_render(hwnd, true);
+                self.sync_position_and_render(hwnd, true, false);
+            }
+            CMD_TOGGLE_FLYOUT => {
+                self.config.show_hover_flyout = !self.config.show_hover_flyout;
+                if !self.config.show_hover_flyout {
+                    self.force_hide_flyout(hwnd);
+                }
+                save_config(&self.config);
             }
             CMD_DOCK_LEFT => {
+                self.force_hide_flyout(hwnd);
                 self.config.dock_side = DockSide::Left;
                 save_config(&self.config);
-                self.sync_position_and_render(hwnd, true);
+                self.sync_position_and_render(hwnd, true, false);
             }
             CMD_DOCK_RIGHT => {
+                self.force_hide_flyout(hwnd);
                 self.config.dock_side = DockSide::Right;
                 save_config(&self.config);
-                self.sync_position_and_render(hwnd, true);
+                self.sync_position_and_render(hwnd, true, false);
             }
             CMD_RATE_1000 => {
                 self.config.refresh_ms = 1000;
@@ -412,19 +732,22 @@ impl AppState {
                 save_config(&self.config);
             }
             CMD_OFFSET_LEFT => {
+                self.force_hide_flyout(hwnd);
                 self.config.offset_x = (self.config.offset_x - 10).clamp(-400, 500);
                 save_config(&self.config);
-                self.sync_position_and_render(hwnd, true);
+                self.sync_position_and_render(hwnd, true, false);
             }
             CMD_OFFSET_RIGHT => {
+                self.force_hide_flyout(hwnd);
                 self.config.offset_x = (self.config.offset_x + 10).clamp(-400, 500);
                 save_config(&self.config);
-                self.sync_position_and_render(hwnd, true);
+                self.sync_position_and_render(hwnd, true, false);
             }
             CMD_OFFSET_RESET => {
+                self.force_hide_flyout(hwnd);
                 self.config.offset_x = 0;
                 save_config(&self.config);
-                self.sync_position_and_render(hwnd, true);
+                self.sync_position_and_render(hwnd, true, false);
             }
             CMD_AUTOSTART => {
                 let target = !get_autostart_enabled();
@@ -505,7 +828,8 @@ unsafe extern "system" fn wnd_proc(
     let state = &mut *ptr;
 
     if msg == state.taskbar_created_msg && state.taskbar_created_msg != 0 {
-        state.sync_position_and_render(hwnd, true);
+        state.force_hide_flyout(hwnd);
+        state.sync_position_and_render(hwnd, true, false);
         return LRESULT(0);
     }
 
@@ -515,11 +839,19 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_APP_METRICS => {
-            state.sync_position_and_render(hwnd, true);
+            state.sync_position_and_render(hwnd, true, true);
+            LRESULT(0)
+        }
+        WM_APP_FLYOUT_MENU => {
+            state.show_context_menu(hwnd);
             LRESULT(0)
         }
         WM_TIMER => {
-            state.sync_position_and_render(hwnd, false);
+            if wparam.0 == HOVER_TIMER_ID {
+                state.tick_hover_and_flyout(hwnd);
+            } else {
+                state.sync_position_and_render(hwnd, false, false);
+            }
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
@@ -536,7 +868,11 @@ unsafe extern "system" fn wnd_proc(
             }
             if !state.hovered {
                 state.hovered = true;
-                state.sync_position_and_render(hwnd, true);
+                state.sync_position_and_render(hwnd, true, false);
+            }
+            if state.config.show_hover_flyout && matches!(state.flyout_phase, FlyoutPhase::Closed) {
+                state.flyout_phase = FlyoutPhase::PendingOpen(Instant::now());
+                state.set_hover_timer(hwnd, Some(HOVER_POLL_MS));
             }
             LRESULT(0)
         }
@@ -545,7 +881,7 @@ unsafe extern "system" fn wnd_proc(
             state.lbutton_down = false;
             if state.hovered {
                 state.hovered = false;
-                state.sync_position_and_render(hwnd, true);
+                state.sync_position_and_render(hwnd, true, false);
             }
             LRESULT(0)
         }
@@ -556,6 +892,7 @@ unsafe extern "system" fn wnd_proc(
         WM_LBUTTONUP => {
             if state.lbutton_down {
                 state.lbutton_down = false;
+                state.force_hide_flyout(hwnd);
                 state.trigger_open_task_manager();
             }
             LRESULT(0)
@@ -566,11 +903,14 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_SETTINGCHANGE => {
             if state.refresh_theme(true) {
-                state.sync_position_and_render(hwnd, true);
+                state.sync_position_and_render(hwnd, true, false);
             }
             LRESULT(0)
         }
         WM_DESTROY => {
+            let _ = KillTimer(hwnd, TIMER_ID);
+            state.force_hide_flyout(hwnd);
+            state.flyout.destroy();
             PostQuitMessage(0);
             LRESULT(0)
         }
@@ -604,7 +944,19 @@ pub fn run_app(config: AppConfig) -> windows::core::Result<()> {
             config,
             refresh_ms_atomic: Arc::clone(&refresh_ms_atomic),
             shared_metrics: Arc::clone(&shared_metrics),
+            history: MetricsHistory::new(),
             renderer,
+            flyout: FlyoutWindow::new(HWND::default(), WM_APP_FLYOUT_MENU)?,
+            flyout_phase: FlyoutPhase::Closed,
+            hover_timer_ms: None,
+            flyout_placement: None,
+            last_tb_dpi: 96,
+            last_monitor_rect: RECT {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1080,
+            },
             hovered: false,
             tracking_leave: false,
             lbutton_down: false,
@@ -626,13 +978,14 @@ pub fn run_app(config: AppConfig) -> windows::core::Result<()> {
             WS_POPUP,
             0,
             0,
-            234,
+            92,
             40,
             None,
             None,
             hinstance,
             Some(state_ptr as *const std::ffi::c_void),
         )?;
+        (*state_ptr).flyout.set_owner(hwnd);
 
         let stop_flag = Arc::new(AtomicBool::new(false));
         let worker = start_metrics_thread(
@@ -644,7 +997,7 @@ pub fn run_app(config: AppConfig) -> windows::core::Result<()> {
         );
 
         // Initial positioning
-        (*state_ptr).sync_position_and_render(hwnd, true);
+        (*state_ptr).sync_position_and_render(hwnd, true, true);
 
         // 启动后后台静默检查更新（配置可关；不阻塞渲染）
         if (*state_ptr).config.auto_check_update {

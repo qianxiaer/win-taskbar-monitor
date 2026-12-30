@@ -1,6 +1,6 @@
 [package]
 name = "win-taskbar-monitor"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "Native Windows 11 taskbar system monitor using Direct2D and DirectWrite"
 

@@ -11,15 +11,26 @@ use windows::Win32::System::Registry::{
 const RUN_SUBKEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const RUN_VALUE_NAME: PCWSTR = w!("WinTaskbarMonitor");
 
+const CURRENT_CONFIG_VERSION: u32 = 1;
+
+fn default_zero() -> u32 {
+    0
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LayoutMode {
+    Mini,
     Compact,
     Single,
 }
 
 impl Default for LayoutMode {
     fn default() -> Self {
-        Self::Compact
+        Self::Mini
     }
 }
 
@@ -43,6 +54,10 @@ pub struct AppConfig {
     pub dock_side: DockSide,
     pub offset_x: i32,
     pub show_network: bool,
+    #[serde(default = "default_true")]
+    pub show_hover_flyout: bool,
+    #[serde(default = "default_zero")]
+    pub config_version: u32,
     pub autostart_initialized: bool,
     pub autostart_enabled: bool,
     /// 启动后后台静默检查更新（右键菜单可关）
@@ -53,10 +68,12 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             refresh_ms: 1000,
-            layout: LayoutMode::Compact,
+            layout: LayoutMode::Mini,
             dock_side: DockSide::Left,
             offset_x: 0,
             show_network: true,
+            show_hover_flyout: true,
+            config_version: CURRENT_CONFIG_VERSION,
             autostart_initialized: false,
             autostart_enabled: true,
             auto_check_update: true,
@@ -71,10 +88,25 @@ pub fn config_path() -> PathBuf {
     base.join("WinTaskbarMonitor").join("config.json")
 }
 
+pub fn load_config_from_str(content: &str) -> Option<(AppConfig, bool)> {
+    let mut cfg = serde_json::from_str::<AppConfig>(content).ok()?;
+    let mut migrated = false;
+    if cfg.config_version < CURRENT_CONFIG_VERSION {
+        cfg.layout = LayoutMode::Mini;
+        cfg.show_hover_flyout = true;
+        cfg.config_version = CURRENT_CONFIG_VERSION;
+        migrated = true;
+    }
+    Some((cfg, migrated))
+}
+
 pub fn load_config() -> AppConfig {
     let path = config_path();
     if let Ok(content) = fs::read_to_string(&path) {
-        if let Ok(cfg) = serde_json::from_str::<AppConfig>(&content) {
+        if let Some((cfg, migrated)) = load_config_from_str(&content) {
+            if migrated {
+                save_config(&cfg);
+            }
             return cfg;
         }
     }
@@ -154,5 +186,61 @@ pub fn ensure_autostart_on_boot(cfg: &mut AppConfig) {
     } else if cfg.autostart_enabled {
         // Keep registry path up-to-date if exe was moved
         let _ = set_autostart(true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_default_config_uses_mini_and_flyout() {
+        let cfg = AppConfig::default();
+        assert_eq!(cfg.layout, LayoutMode::Mini);
+        assert!(cfg.show_hover_flyout);
+        assert_eq!(cfg.config_version, CURRENT_CONFIG_VERSION);
+    }
+
+    #[test]
+    fn test_legacy_config_migrates_once_to_mini() {
+        let legacy_json = r#"{
+            "refresh_ms": 2000,
+            "layout": "Compact",
+            "dock_side": "Right",
+            "offset_x": 20,
+            "show_network": true,
+            "autostart_initialized": true,
+            "autostart_enabled": true
+        }"#;
+        let (cfg, migrated) = load_config_from_str(legacy_json).expect("legacy json should parse");
+        assert!(migrated);
+        assert_eq!(cfg.layout, LayoutMode::Mini);
+        assert!(cfg.show_hover_flyout);
+        assert_eq!(cfg.config_version, CURRENT_CONFIG_VERSION);
+        assert_eq!(cfg.dock_side, DockSide::Right);
+        assert_eq!(cfg.refresh_ms, 2000);
+        assert_eq!(cfg.offset_x, 20);
+    }
+
+    #[test]
+    fn test_v1_config_preserves_user_choices() {
+        let v1_json = r#"{
+            "refresh_ms": 1000,
+            "layout": "Compact",
+            "dock_side": "Right",
+            "offset_x": 0,
+            "show_network": false,
+            "show_hover_flyout": false,
+            "config_version": 1,
+            "autostart_initialized": true,
+            "autostart_enabled": true,
+            "auto_check_update": false
+        }"#;
+        let (cfg, migrated) = load_config_from_str(v1_json).expect("v1 json should parse");
+        assert!(!migrated);
+        assert_eq!(cfg.layout, LayoutMode::Compact);
+        assert!(!cfg.show_hover_flyout);
+        assert!(!cfg.show_network);
+        assert_eq!(cfg.config_version, 1);
     }
 }

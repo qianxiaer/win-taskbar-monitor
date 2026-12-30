@@ -1,23 +1,28 @@
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr::null_mut;
-use windows::core::w;
+use windows::core::{PCWSTR, w};
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT, SIZE};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_POINT_2F, D2D_RECT_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
+    D2D_POINT_2F, D2D_RECT_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_GRADIENT_STOP,
+    D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT,
-    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE,
-    D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1DCRenderTarget,
-    ID2D1Factory, ID2D1SolidColorBrush,
+    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT, D2D1_GAMMA_2_2,
+    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_RENDER_TARGET_PROPERTIES,
+    D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
+    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory,
+    ID2D1LinearGradientBrush, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-    DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWriteCreateFactory,
-    IDWriteFactory, IDWriteTextFormat,
+    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_FEATURE, DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
+    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD,
+    DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_MEASURING_MODE_NATURAL,
+    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
+    DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_RANGE, DWRITE_TRIMMING,
+    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory,
+    IDWriteFactory, IDWriteTextFormat, IDWriteTypography,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
@@ -33,11 +38,14 @@ use crate::metrics::MetricsSnapshot;
 struct Palette {
     hit_bg: D2D1_COLOR_F,
     hover_bg: D2D1_COLOR_F,
-    hover_border: D2D1_COLOR_F,
+    hover_border_top: D2D1_COLOR_F,
+    hover_border_bottom: D2D1_COLOR_F,
     divider: D2D1_COLOR_F,
     label: D2D1_COLOR_F,
     text: D2D1_COLOR_F,
     subtext: D2D1_COLOR_F,
+    cpu_accent: D2D1_COLOR_F,
+    mem_accent: D2D1_COLOR_F,
     warn: D2D1_COLOR_F,
     crit: D2D1_COLOR_F,
 }
@@ -47,127 +55,56 @@ impl Palette {
         if is_light {
             Self {
                 hit_bg: D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.005 },
-                hover_bg: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.58 },
-                hover_border: D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.08 },
-                divider: D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.14 },
+                hover_bg: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.68 },
+                hover_border_top: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.85 },
+                hover_border_bottom: D2D1_COLOR_F { r: 0.06, g: 0.09, b: 0.16, a: 0.14 },
+                divider: D2D1_COLOR_F { r: 0.06, g: 0.09, b: 0.16, a: 0.14 },
                 label: D2D1_COLOR_F { r: 0.25, g: 0.28, b: 0.34, a: 0.90 },
-                text: D2D1_COLOR_F { r: 0.08, g: 0.09, b: 0.12, a: 0.96 },
-                subtext: D2D1_COLOR_F { r: 0.24, g: 0.27, b: 0.33, a: 0.92 },
-                warn: D2D1_COLOR_F { r: 0.78, g: 0.42, b: 0.0, a: 1.0 },
-                crit: D2D1_COLOR_F { r: 0.82, g: 0.16, b: 0.16, a: 1.0 },
+                text: D2D1_COLOR_F { r: 0.06, g: 0.09, b: 0.16, a: 0.96 },
+                subtext: D2D1_COLOR_F { r: 0.28, g: 0.33, b: 0.41, a: 0.92 },
+                cpu_accent: D2D1_COLOR_F { r: 0.008, g: 0.518, b: 0.780, a: 1.0 },
+                mem_accent: D2D1_COLOR_F { r: 0.020, g: 0.588, b: 0.412, a: 1.0 },
+                warn: D2D1_COLOR_F { r: 0.851, g: 0.467, b: 0.024, a: 1.0 },
+                crit: D2D1_COLOR_F { r: 0.863, g: 0.149, b: 0.149, a: 1.0 },
             }
         } else {
             Self {
                 hit_bg: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.005 },
-                hover_bg: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.09 },
-                hover_border: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.13 },
+                hover_bg: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.10 },
+                hover_border_top: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.24 },
+                hover_border_bottom: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.06 },
                 divider: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.16 },
-                label: D2D1_COLOR_F { r: 0.68, g: 0.73, b: 0.80, a: 0.92 },
-                text: D2D1_COLOR_F { r: 0.96, g: 0.97, b: 0.99, a: 0.98 },
-                subtext: D2D1_COLOR_F { r: 0.80, g: 0.84, b: 0.90, a: 0.92 },
-                warn: D2D1_COLOR_F { r: 0.98, g: 0.72, b: 0.24, a: 1.0 },
-                crit: D2D1_COLOR_F { r: 0.99, g: 0.38, b: 0.38, a: 1.0 },
+                label: D2D1_COLOR_F { r: 0.58, g: 0.64, b: 0.72, a: 0.94 },
+                text: D2D1_COLOR_F { r: 0.95, g: 0.96, b: 0.98, a: 0.98 },
+                subtext: D2D1_COLOR_F { r: 0.75, g: 0.80, b: 0.88, a: 0.92 },
+                cpu_accent: D2D1_COLOR_F { r: 0.298, g: 0.761, b: 1.0, a: 1.0 },
+                mem_accent: D2D1_COLOR_F { r: 0.204, g: 0.827, b: 0.600, a: 1.0 },
+                warn: D2D1_COLOR_F { r: 0.984, g: 0.749, b: 0.141, a: 1.0 },
+                crit: D2D1_COLOR_F { r: 0.973, g: 0.443, b: 0.443, a: 1.0 },
             }
         }
     }
 }
 
-struct Surface {
-    mem_dc: HDC,
+pub(crate) struct Surface {
+    pub(crate) mem_dc: HDC,
     dib: HBITMAP,
     old_obj: HGDIOBJ,
-    dc_target: ID2D1DCRenderTarget,
-    width_px: i32,
-    height_px: i32,
-    dpi: u32,
+    pub(crate) dc_target: ID2D1DCRenderTarget,
+    pub(crate) width_px: i32,
+    pub(crate) height_px: i32,
+    pub(crate) dpi: u32,
 }
 
-impl Drop for Surface {
-    fn drop(&mut self) {
-        unsafe {
-            if !self.mem_dc.is_invalid() {
-                if !self.old_obj.is_invalid() {
-                    let _ = SelectObject(self.mem_dc, self.old_obj);
-                }
-                if !self.dib.is_invalid() {
-                    let _ = DeleteObject(self.dib);
-                }
-                let _ = DeleteDC(self.mem_dc);
-            }
-        }
-    }
-}
-
-pub struct TaskbarRenderer {
-    d2d_factory: ID2D1Factory,
-    fmt_label: IDWriteTextFormat,
-    fmt_val_right: IDWriteTextFormat,
-    fmt_sub_right: IDWriteTextFormat,
-    fmt_single_left: IDWriteTextFormat,
-    surface: Option<Surface>,
-}
-
-impl TaskbarRenderer {
-    pub fn new() -> windows::core::Result<Self> {
-        unsafe {
-            let d2d_factory: ID2D1Factory =
-                D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
-            let dwrite_factory: IDWriteFactory =
-                DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-
-            let fmt_label = create_text_format(
-                &dwrite_factory,
-                10.0,
-                DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                DWRITE_TEXT_ALIGNMENT_LEADING,
-            )?;
-            let fmt_val_right = create_text_format(
-                &dwrite_factory,
-                11.0,
-                DWRITE_FONT_WEIGHT_BOLD,
-                DWRITE_TEXT_ALIGNMENT_TRAILING,
-            )?;
-            let fmt_sub_right = create_text_format(
-                &dwrite_factory,
-                10.5,
-                DWRITE_FONT_WEIGHT_MEDIUM,
-                DWRITE_TEXT_ALIGNMENT_TRAILING,
-            )?;
-            let fmt_single_left = create_text_format(
-                &dwrite_factory,
-                11.5,
-                DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                DWRITE_TEXT_ALIGNMENT_LEADING,
-            )?;
-
-            Ok(Self {
-                d2d_factory,
-                fmt_label,
-                fmt_val_right,
-                fmt_sub_right,
-                fmt_single_left,
-                surface: None,
-            })
-        }
-    }
-
-    pub fn logical_size(layout: LayoutMode, show_network: bool) -> (f32, f32) {
-        match (layout, show_network) {
-            (LayoutMode::Compact, false) => (234.0, 40.0),
-            (LayoutMode::Compact, true) => (320.0, 40.0),
-            (LayoutMode::Single, false) => (316.0, 34.0),
-            (LayoutMode::Single, true) => (456.0, 34.0),
-        }
-    }
-
-    pub fn physical_size(layout: LayoutMode, show_network: bool, dpi: u32) -> (i32, i32) {
-        let (lw, lh) = Self::logical_size(layout, show_network);
-        let scale = dpi as f32 / 96.0;
-        ((lw * scale).round() as i32, (lh * scale).round() as i32)
-    }
-
-    fn ensure_surface(&mut self, width_px: i32, height_px: i32, dpi: u32) -> windows::core::Result<()> {
-        let needs_rebuild = match &self.surface {
+impl Surface {
+    pub(crate) fn ensure(
+        d2d_factory: &ID2D1Factory,
+        slot: &mut Option<Surface>,
+        width_px: i32,
+        height_px: i32,
+        dpi: u32,
+    ) -> windows::core::Result<()> {
+        let needs_rebuild = match slot.as_ref() {
             Some(s) => s.width_px != width_px || s.height_px != height_px || s.dpi != dpi,
             None => true,
         };
@@ -176,7 +113,7 @@ impl TaskbarRenderer {
         }
 
         // Drop old surface before allocating new GDI resources
-        self.surface = None;
+        *slot = None;
 
         unsafe {
             let mem_dc = CreateCompatibleDC(HDC::default());
@@ -207,10 +144,10 @@ impl TaskbarRenderer {
                 minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
             };
 
-            let dc_target = self.d2d_factory.CreateDCRenderTarget(&props)?;
+            let dc_target = d2d_factory.CreateDCRenderTarget(&props)?;
             dc_target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
 
-            self.surface = Some(Surface {
+            *slot = Some(Surface {
                 mem_dc,
                 dib,
                 old_obj,
@@ -221,6 +158,138 @@ impl TaskbarRenderer {
             });
         }
         Ok(())
+    }
+
+    pub(crate) fn present(&self, hwnd: HWND, pt_dst: POINT, alpha: u8) -> windows::core::Result<()> {
+        let size_dst = SIZE {
+            cx: self.width_px,
+            cy: self.height_px,
+        };
+        let pt_src = POINT { x: 0, y: 0 };
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: alpha,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+
+        unsafe {
+            UpdateLayeredWindow(
+                hwnd,
+                HDC::default(),
+                Some(&pt_dst),
+                Some(&size_dst),
+                self.mem_dc,
+                Some(&pt_src),
+                COLORREF(0),
+                Some(&blend),
+                ULW_ALPHA,
+            )
+        }
+    }
+}
+
+impl Drop for Surface {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.mem_dc.is_invalid() {
+                if !self.old_obj.is_invalid() {
+                    let _ = SelectObject(self.mem_dc, self.old_obj);
+                }
+                if !self.dib.is_invalid() {
+                    let _ = DeleteObject(self.dib);
+                }
+                let _ = DeleteDC(self.mem_dc);
+            }
+        }
+    }
+}
+
+pub struct TaskbarRenderer {
+    d2d_factory: ID2D1Factory,
+    dwrite_factory: IDWriteFactory,
+    typography: IDWriteTypography,
+    fmt_label: IDWriteTextFormat,
+    fmt_mini_val: IDWriteTextFormat,
+    fmt_val_right: IDWriteTextFormat,
+    fmt_sub_right: IDWriteTextFormat,
+    fmt_single_left: IDWriteTextFormat,
+    surface: Option<Surface>,
+}
+
+impl TaskbarRenderer {
+    pub fn new() -> windows::core::Result<Self> {
+        unsafe {
+            let d2d_factory: ID2D1Factory =
+                D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+            let dwrite_factory: IDWriteFactory =
+                DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+            let typography = create_tabular_typography(&dwrite_factory)?;
+
+            let fmt_label = create_text_format(
+                &dwrite_factory,
+                10.0,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            )?;
+            let fmt_mini_val = create_text_format_named(
+                &dwrite_factory,
+                w!("Segoe UI Variable Display"),
+                11.5,
+                DWRITE_FONT_WEIGHT_BOLD,
+                DWRITE_TEXT_ALIGNMENT_TRAILING,
+            )?;
+            let fmt_val_right = create_text_format(
+                &dwrite_factory,
+                11.0,
+                DWRITE_FONT_WEIGHT_BOLD,
+                DWRITE_TEXT_ALIGNMENT_TRAILING,
+            )?;
+            let fmt_sub_right = create_text_format(
+                &dwrite_factory,
+                10.5,
+                DWRITE_FONT_WEIGHT_MEDIUM,
+                DWRITE_TEXT_ALIGNMENT_TRAILING,
+            )?;
+            let fmt_single_left = create_text_format(
+                &dwrite_factory,
+                11.5,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            )?;
+
+            Ok(Self {
+                d2d_factory,
+                dwrite_factory,
+                typography,
+                fmt_label,
+                fmt_mini_val,
+                fmt_val_right,
+                fmt_sub_right,
+                fmt_single_left,
+                surface: None,
+            })
+        }
+    }
+
+    pub fn logical_size(layout: LayoutMode, show_network: bool) -> (f32, f32) {
+        match (layout, show_network) {
+            (LayoutMode::Mini, _) => (92.0, 40.0),
+            (LayoutMode::Compact, false) => (234.0, 40.0),
+            (LayoutMode::Compact, true) => (320.0, 40.0),
+            (LayoutMode::Single, false) => (316.0, 34.0),
+            (LayoutMode::Single, true) => (456.0, 34.0),
+        }
+    }
+
+    pub fn physical_size(layout: LayoutMode, show_network: bool, dpi: u32) -> (i32, i32) {
+        let (lw, lh) = Self::logical_size(layout, show_network);
+        let scale = dpi as f32 / 96.0;
+        ((lw * scale).round() as i32, (lh * scale).round() as i32)
+    }
+
+    fn ensure_surface(&mut self, width_px: i32, height_px: i32, dpi: u32) -> windows::core::Result<()> {
+        Surface::ensure(&self.d2d_factory, &mut self.surface, width_px, height_px, dpi)
     }
 
     pub fn render_and_present(
@@ -267,8 +336,8 @@ impl TaskbarRenderer {
                     right: lw - 0.5,
                     bottom: lh - 0.5,
                 },
-                radiusX: 6.0,
-                radiusY: 6.0,
+                radiusX: 8.0,
+                radiusY: 8.0,
             };
 
             let fill_brush = rt.CreateSolidColorBrush(
@@ -278,18 +347,85 @@ impl TaskbarRenderer {
             rt.FillRoundedRectangle(&bg_rect, &fill_brush);
 
             if hovered {
-                let border_brush = rt.CreateSolidColorBrush(&pal.hover_border, None)?;
+                let border_brush = create_vertical_gradient_brush(
+                    rt,
+                    0.5,
+                    lh - 0.5,
+                    pal.hover_border_top,
+                    pal.hover_border_bottom,
+                )?;
                 rt.DrawRoundedRectangle(&bg_rect, &border_brush, 1.0, None);
             }
 
             let label_brush = rt.CreateSolidColorBrush(&pal.label, None)?;
             let text_brush = rt.CreateSolidColorBrush(&pal.text, None)?;
             let sub_brush = rt.CreateSolidColorBrush(&pal.subtext, None)?;
+            let cpu_accent_brush = rt.CreateSolidColorBrush(&pal.cpu_accent, None)?;
+            let mem_accent_brush = rt.CreateSolidColorBrush(&pal.mem_accent, None)?;
             let warn_brush = rt.CreateSolidColorBrush(&pal.warn, None)?;
             let crit_brush = rt.CreateSolidColorBrush(&pal.crit, None)?;
             let div_brush = rt.CreateSolidColorBrush(&pal.divider, None)?;
 
             match layout {
+                LayoutMode::Mini => {
+                    // 第 1 行：运行内存（点 + 标签 + 等宽百分比）
+                    let mem_dot_brush =
+                        pick_usage_brush(snap.mem_usage, &mem_accent_brush, &warn_brush, &crit_brush);
+                    rt.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: D2D_POINT_2F { x: 12.0, y: 11.5 },
+                            radiusX: 2.4,
+                            radiusY: 2.4,
+                        },
+                        mem_dot_brush,
+                    );
+                    draw_text(rt, "MEM", &self.fmt_label, 19.0, 4.0, 46.0, 19.0, &label_brush);
+                    let mem_pct = format!("{:.0}%", snap.mem_usage.round());
+                    let mem_val_brush =
+                        pick_usage_brush(snap.mem_usage, &text_brush, &warn_brush, &crit_brush);
+                    draw_text_tabular(
+                        rt,
+                        &self.dwrite_factory,
+                        &self.typography,
+                        &mem_pct,
+                        &self.fmt_mini_val,
+                        46.0,
+                        4.0,
+                        84.0,
+                        19.0,
+                        mem_val_brush,
+                        false,
+                    );
+
+                    // 第 2 行：CPU 温度（点 + 标签 + 等宽温度）
+                    let cpu_dot_brush =
+                        pick_temp_brush(snap.cpu_temp, &cpu_accent_brush, &warn_brush, &crit_brush);
+                    rt.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: D2D_POINT_2F { x: 12.0, y: 28.5 },
+                            radiusX: 2.4,
+                            radiusY: 2.4,
+                        },
+                        cpu_dot_brush,
+                    );
+                    draw_text(rt, "CPU", &self.fmt_label, 19.0, 21.0, 46.0, 36.0, &label_brush);
+                    let cpu_t_str = fmt_temp(snap.cpu_temp);
+                    let cpu_t_brush =
+                        pick_temp_brush(snap.cpu_temp, &text_brush, &warn_brush, &crit_brush);
+                    draw_text_tabular(
+                        rt,
+                        &self.dwrite_factory,
+                        &self.typography,
+                        &cpu_t_str,
+                        &self.fmt_mini_val,
+                        46.0,
+                        21.0,
+                        84.0,
+                        36.0,
+                        cpu_t_brush,
+                        false,
+                    );
+                }
                 LayoutMode::Compact => {
                     // Row 1: y = 4..19, Row 2: y = 21..36 (symmetric 4 DIP top/bottom padding)
                     // Left block: x = 8..111
@@ -410,32 +546,13 @@ impl TaskbarRenderer {
 
             rt.EndDraw(None, None)?;
 
-            let pt_dst = POINT {
-                x: target_rect.left,
-                y: target_rect.top,
-            };
-            let size_dst = SIZE {
-                cx: width_px,
-                cy: height_px,
-            };
-            let pt_src = POINT { x: 0, y: 0 };
-            let blend = BLENDFUNCTION {
-                BlendOp: AC_SRC_OVER as u8,
-                BlendFlags: 0,
-                SourceConstantAlpha: 255,
-                AlphaFormat: AC_SRC_ALPHA as u8,
-            };
-
-            UpdateLayeredWindow(
+            surface.present(
                 hwnd,
-                HDC::default(),
-                Some(&pt_dst),
-                Some(&size_dst),
-                surface.mem_dc,
-                Some(&pt_src),
-                COLORREF(0),
-                Some(&blend),
-                ULW_ALPHA,
+                POINT {
+                    x: target_rect.left,
+                    y: target_rect.top,
+                },
+                255,
             )?;
         }
 
@@ -443,14 +560,14 @@ impl TaskbarRenderer {
     }
 }
 
-fn fmt_temp(t: Option<f32>) -> String {
+pub(crate) fn fmt_temp(t: Option<f32>) -> String {
     match t {
         Some(v) => format!("{:.0}°C", v.round()),
         None => "--°C".to_string(),
     }
 }
 
-fn fmt_speed(bytes_per_sec: f64) -> String {
+pub(crate) fn fmt_speed(bytes_per_sec: f64) -> String {
     if !bytes_per_sec.is_finite() || bytes_per_sec < 1.0 {
         return "0 B/s".to_string();
     }
@@ -515,14 +632,61 @@ fn pick_temp_brush<'a>(
     }
 }
 
-unsafe fn create_text_format(
+pub(crate) unsafe fn create_vertical_gradient_brush(
+    rt: &ID2D1DCRenderTarget,
+    top_y: f32,
+    bottom_y: f32,
+    top_color: D2D1_COLOR_F,
+    bottom_color: D2D1_COLOR_F,
+) -> windows::core::Result<ID2D1LinearGradientBrush> {
+    let stops = [
+        D2D1_GRADIENT_STOP {
+            position: 0.0,
+            color: top_color,
+        },
+        D2D1_GRADIENT_STOP {
+            position: 1.0,
+            color: bottom_color,
+        },
+    ];
+    let collection =
+        rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+    let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+        startPoint: D2D_POINT_2F { x: 0.0, y: top_y },
+        endPoint: D2D_POINT_2F { x: 0.0, y: bottom_y },
+    };
+    rt.CreateLinearGradientBrush(&props, None, &collection)
+}
+
+pub(crate) unsafe fn create_tabular_typography(
+    factory: &IDWriteFactory,
+) -> windows::core::Result<IDWriteTypography> {
+    let typo = factory.CreateTypography()?;
+    typo.AddFontFeature(DWRITE_FONT_FEATURE {
+        nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
+        parameter: 1,
+    })?;
+    Ok(typo)
+}
+
+pub(crate) unsafe fn create_text_format(
     factory: &IDWriteFactory,
     size: f32,
     weight: windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT,
     align: windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT,
 ) -> windows::core::Result<IDWriteTextFormat> {
+    create_text_format_named(factory, w!("Segoe UI Variable Text"), size, weight, align)
+}
+
+pub(crate) unsafe fn create_text_format_named(
+    factory: &IDWriteFactory,
+    font_name: PCWSTR,
+    size: f32,
+    weight: windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT,
+    align: windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT,
+) -> windows::core::Result<IDWriteTextFormat> {
     let fmt = factory.CreateTextFormat(
-        w!("Segoe UI Variable Text"),
+        font_name,
         None,
         weight,
         DWRITE_FONT_STYLE_NORMAL,
@@ -535,7 +699,7 @@ unsafe fn create_text_format(
     Ok(fmt)
 }
 
-unsafe fn draw_text(
+pub(crate) unsafe fn draw_text(
     rt: &ID2D1DCRenderTarget,
     text: &str,
     fmt: &IDWriteTextFormat,
@@ -562,9 +726,63 @@ unsafe fn draw_text(
     );
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn draw_text_tabular(
+    rt: &ID2D1DCRenderTarget,
+    dwrite_factory: &IDWriteFactory,
+    typography: &IDWriteTypography,
+    text: &str,
+    fmt: &IDWriteTextFormat,
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+    brush: &ID2D1SolidColorBrush,
+    ellipsis: bool,
+) {
+    let wide: Vec<u16> = text.encode_utf16().collect();
+    let max_w = (right - left).max(1.0);
+    let max_h = (bottom - top).max(1.0);
+    if let Ok(layout) = dwrite_factory.CreateTextLayout(&wide, fmt, max_w, max_h) {
+        let _ = layout.SetTypography(
+            typography,
+            DWRITE_TEXT_RANGE {
+                startPosition: 0,
+                length: wide.len() as u32,
+            },
+        );
+        if ellipsis {
+            let _ = layout.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            if let Ok(sign) = dwrite_factory.CreateEllipsisTrimmingSign(fmt) {
+                let trimming = DWRITE_TRIMMING {
+                    granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                    delimiter: 0,
+                    delimiterCount: 0,
+                };
+                let _ = layout.SetTrimming(&trimming, &sign);
+            }
+        }
+        rt.DrawTextLayout(
+            D2D_POINT_2F { x: left, y: top },
+            &layout,
+            brush,
+            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+        );
+    } else {
+        draw_text(rt, text, fmt, left, top, right, bottom, brush);
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::fmt_speed;
+    use super::{TaskbarRenderer, fmt_speed};
+    use crate::config::LayoutMode;
+
+    #[test]
+    fn test_mini_logical_size() {
+        assert_eq!(TaskbarRenderer::logical_size(LayoutMode::Mini, false), (92.0, 40.0));
+        assert_eq!(TaskbarRenderer::logical_size(LayoutMode::Mini, true), (92.0, 40.0));
+    }
 
     #[test]
     fn test_fmt_speed_ranges_and_boundaries() {
