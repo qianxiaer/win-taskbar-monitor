@@ -40,10 +40,13 @@ struct Palette {
     hover_bg: D2D1_COLOR_F,
     hover_border_top: D2D1_COLOR_F,
     hover_border_bottom: D2D1_COLOR_F,
-    divider: D2D1_COLOR_F,
+    pill_bg: D2D1_COLOR_F,
+    pill_hover_bg: D2D1_COLOR_F,
+    pill_border: D2D1_COLOR_F,
     label: D2D1_COLOR_F,
     text: D2D1_COLOR_F,
     subtext: D2D1_COLOR_F,
+    muted: D2D1_COLOR_F,
     cpu_accent: D2D1_COLOR_F,
     mem_accent: D2D1_COLOR_F,
     warn: D2D1_COLOR_F,
@@ -58,10 +61,13 @@ impl Palette {
                 hover_bg: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.68 },
                 hover_border_top: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.85 },
                 hover_border_bottom: D2D1_COLOR_F { r: 0.06, g: 0.09, b: 0.16, a: 0.14 },
-                divider: D2D1_COLOR_F { r: 0.06, g: 0.09, b: 0.16, a: 0.14 },
+                pill_bg: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.56 },
+                pill_hover_bg: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.80 },
+                pill_border: D2D1_COLOR_F { r: 0.06, g: 0.09, b: 0.16, a: 0.08 },
                 label: D2D1_COLOR_F { r: 0.25, g: 0.28, b: 0.34, a: 0.90 },
                 text: D2D1_COLOR_F { r: 0.06, g: 0.09, b: 0.16, a: 0.96 },
                 subtext: D2D1_COLOR_F { r: 0.28, g: 0.33, b: 0.41, a: 0.92 },
+                muted: D2D1_COLOR_F { r: 0.42, g: 0.48, b: 0.56, a: 0.85 },
                 cpu_accent: D2D1_COLOR_F { r: 0.008, g: 0.518, b: 0.780, a: 1.0 },
                 mem_accent: D2D1_COLOR_F { r: 0.020, g: 0.588, b: 0.412, a: 1.0 },
                 warn: D2D1_COLOR_F { r: 0.851, g: 0.467, b: 0.024, a: 1.0 },
@@ -73,10 +79,13 @@ impl Palette {
                 hover_bg: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.10 },
                 hover_border_top: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.24 },
                 hover_border_bottom: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.06 },
-                divider: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.16 },
+                pill_bg: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.048 },
+                pill_hover_bg: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.080 },
+                pill_border: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.085 },
                 label: D2D1_COLOR_F { r: 0.58, g: 0.64, b: 0.72, a: 0.94 },
                 text: D2D1_COLOR_F { r: 0.95, g: 0.96, b: 0.98, a: 0.98 },
                 subtext: D2D1_COLOR_F { r: 0.75, g: 0.80, b: 0.88, a: 0.92 },
+                muted: D2D1_COLOR_F { r: 0.50, g: 0.56, b: 0.64, a: 0.85 },
                 cpu_accent: D2D1_COLOR_F { r: 0.298, g: 0.761, b: 1.0, a: 1.0 },
                 mem_accent: D2D1_COLOR_F { r: 0.204, g: 0.827, b: 0.600, a: 1.0 },
                 warn: D2D1_COLOR_F { r: 0.984, g: 0.749, b: 0.141, a: 1.0 },
@@ -213,7 +222,6 @@ pub struct TaskbarRenderer {
     fmt_mini_val: IDWriteTextFormat,
     fmt_val_right: IDWriteTextFormat,
     fmt_sub_right: IDWriteTextFormat,
-    fmt_single_left: IDWriteTextFormat,
     surface: Option<Surface>,
 }
 
@@ -228,7 +236,7 @@ impl TaskbarRenderer {
 
             let fmt_label = create_text_format(
                 &dwrite_factory,
-                10.0,
+                9.5,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
             )?;
@@ -239,23 +247,19 @@ impl TaskbarRenderer {
                 DWRITE_FONT_WEIGHT_BOLD,
                 DWRITE_TEXT_ALIGNMENT_TRAILING,
             )?;
-            let fmt_val_right = create_text_format(
+            let fmt_val_right = create_text_format_named(
                 &dwrite_factory,
+                w!("Segoe UI Variable Display"),
                 11.0,
                 DWRITE_FONT_WEIGHT_BOLD,
                 DWRITE_TEXT_ALIGNMENT_TRAILING,
             )?;
-            let fmt_sub_right = create_text_format(
+            let fmt_sub_right = create_text_format_named(
                 &dwrite_factory,
-                10.5,
+                w!("Segoe UI Variable Display"),
+                10.0,
                 DWRITE_FONT_WEIGHT_MEDIUM,
                 DWRITE_TEXT_ALIGNMENT_TRAILING,
-            )?;
-            let fmt_single_left = create_text_format(
-                &dwrite_factory,
-                11.5,
-                DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                DWRITE_TEXT_ALIGNMENT_LEADING,
             )?;
 
             Ok(Self {
@@ -266,7 +270,6 @@ impl TaskbarRenderer {
                 fmt_mini_val,
                 fmt_val_right,
                 fmt_sub_right,
-                fmt_single_left,
                 surface: None,
             })
         }
@@ -275,10 +278,8 @@ impl TaskbarRenderer {
     pub fn logical_size(layout: LayoutMode, show_network: bool) -> (f32, f32) {
         match (layout, show_network) {
             (LayoutMode::Mini, _) => (92.0, 40.0),
-            (LayoutMode::Compact, false) => (234.0, 40.0),
-            (LayoutMode::Compact, true) => (320.0, 40.0),
-            (LayoutMode::Single, false) => (316.0, 34.0),
-            (LayoutMode::Single, true) => (456.0, 34.0),
+            (LayoutMode::Compact, false) => (249.0, 40.0),
+            (LayoutMode::Compact, true) => (340.0, 40.0),
         }
     }
 
@@ -329,6 +330,10 @@ impl TaskbarRenderer {
                 a: 0.0,
             }));
 
+            let outer_r = match layout {
+                LayoutMode::Mini => 8.0,
+                LayoutMode::Compact => 10.0,
+            };
             let bg_rect = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
                     left: 0.5,
@@ -336,8 +341,8 @@ impl TaskbarRenderer {
                     right: lw - 0.5,
                     bottom: lh - 0.5,
                 },
-                radiusX: 8.0,
-                radiusY: 8.0,
+                radiusX: outer_r,
+                radiusY: outer_r,
             };
 
             let fill_brush = rt.CreateSolidColorBrush(
@@ -360,11 +365,11 @@ impl TaskbarRenderer {
             let label_brush = rt.CreateSolidColorBrush(&pal.label, None)?;
             let text_brush = rt.CreateSolidColorBrush(&pal.text, None)?;
             let sub_brush = rt.CreateSolidColorBrush(&pal.subtext, None)?;
+            let muted_brush = rt.CreateSolidColorBrush(&pal.muted, None)?;
             let cpu_accent_brush = rt.CreateSolidColorBrush(&pal.cpu_accent, None)?;
             let mem_accent_brush = rt.CreateSolidColorBrush(&pal.mem_accent, None)?;
             let warn_brush = rt.CreateSolidColorBrush(&pal.warn, None)?;
             let crit_brush = rt.CreateSolidColorBrush(&pal.crit, None)?;
-            let div_brush = rt.CreateSolidColorBrush(&pal.divider, None)?;
 
             match layout {
                 LayoutMode::Mini => {
@@ -427,120 +432,234 @@ impl TaskbarRenderer {
                     );
                 }
                 LayoutMode::Compact => {
-                    // Row 1: y = 4..19, Row 2: y = 21..36 (symmetric 4 DIP top/bottom padding)
-                    // Left block: x = 8..111
-                    // Divider: x = 117
-                    // Right block: x = 123..226
-                    draw_text(rt, "CPU", &self.fmt_label, 8.0, 4.0, 33.0, 19.0, &label_brush);
-                    let cpu_pct = format!("{:>2.0}%", snap.cpu_usage.round());
-                    let cpu_brush = pick_usage_brush(snap.cpu_usage, &text_brush, &warn_brush, &crit_brush);
-                    draw_text(rt, &cpu_pct, &self.fmt_val_right, 33.0, 4.0, 68.0, 19.0, cpu_brush);
+                    // Micro-Bento 微胶囊组：同心圆角（外 10 DIP / 边距 3 DIP / 内 7 DIP）
+                    let pill_fill = rt.CreateSolidColorBrush(
+                        if hovered { &pal.pill_hover_bg } else { &pal.pill_bg },
+                        None,
+                    )?;
+                    let pill_stroke = rt.CreateSolidColorBrush(&pal.pill_border, None)?;
 
+                    let (r1_top, r1_bot, r1_dot_y) = (5.0_f32, 19.5_f32, 12.25_f32);
+                    let (r2_top, r2_bot, r2_dot_y) = (20.5_f32, 35.0_f32, 27.75_f32);
+
+                    // 胶囊 #1：计算核心 (CPU + MEM)，x = 4..122 (w=118)
+                    let c1_x = 4.0_f32;
+                    let c1_w = 118.0_f32;
+                    draw_micro_pill(rt, c1_x, c1_w, &pill_fill, &pill_stroke);
+
+                    let cpu_dot = pick_combined_dot_brush(
+                        Some(snap.cpu_usage),
+                        snap.cpu_temp,
+                        &cpu_accent_brush,
+                        &warn_brush,
+                        &crit_brush,
+                        &muted_brush,
+                    );
+                    draw_dot(rt, c1_x + 9.0, r1_dot_y, 2.2, cpu_dot);
+                    draw_text(rt, "CPU", &self.fmt_label, c1_x + 15.0, r1_top, c1_x + 41.0, r1_bot, &label_brush);
+                    let cpu_pct = format!("{:.0}%", snap.cpu_usage.round());
+                    let cpu_brush = pick_usage_brush(snap.cpu_usage, &text_brush, &warn_brush, &crit_brush);
+                    draw_text_tabular(
+                        rt,
+                        &self.dwrite_factory,
+                        &self.typography,
+                        &cpu_pct,
+                        &self.fmt_val_right,
+                        c1_x + 41.0,
+                        r1_top,
+                        c1_x + 74.0,
+                        r1_bot,
+                        cpu_brush,
+                        false,
+                    );
+                    draw_temp_glow(rt, snap.cpu_temp, c1_x + 76.0, 5.5, c1_x + 113.0, 19.0, &pal)?;
                     let cpu_t_str = fmt_temp(snap.cpu_temp);
                     let cpu_t_brush = pick_temp_brush(snap.cpu_temp, &sub_brush, &warn_brush, &crit_brush);
-                    draw_text(rt, &cpu_t_str, &self.fmt_sub_right, 68.0, 4.0, 111.0, 19.0, cpu_t_brush);
-
-                    draw_text(rt, "MEM", &self.fmt_label, 8.0, 21.0, 33.0, 36.0, &label_brush);
-                    let mem_pct = format!("{:>2.0}%", snap.mem_usage.round());
-                    let mem_brush = pick_usage_brush(snap.mem_usage, &text_brush, &warn_brush, &crit_brush);
-                    draw_text(rt, &mem_pct, &self.fmt_val_right, 33.0, 21.0, 68.0, 36.0, mem_brush);
-                    let mem_gb = format!("{:.1}G", snap.mem_used_gb);
-                    draw_text(rt, &mem_gb, &self.fmt_sub_right, 68.0, 21.0, 111.0, 36.0, &sub_brush);
-
-                    // Vertical divider
-                    rt.DrawLine(
-                        D2D_POINT_2F { x: 117.0, y: 8.0 },
-                        D2D_POINT_2F { x: 117.0, y: 32.0 },
-                        &div_brush,
-                        1.0,
-                        None,
+                    draw_text_tabular(
+                        rt,
+                        &self.dwrite_factory,
+                        &self.typography,
+                        &cpu_t_str,
+                        &self.fmt_sub_right,
+                        c1_x + 75.0,
+                        r1_top,
+                        c1_x + 112.0,
+                        r1_bot,
+                        cpu_t_brush,
+                        false,
                     );
 
-                    // Right block
-                    draw_text(rt, "GPU", &self.fmt_label, 123.0, 4.0, 149.0, 19.0, &label_brush);
+                    let mem_dot = pick_usage_brush(snap.mem_usage, &mem_accent_brush, &warn_brush, &crit_brush);
+                    draw_dot(rt, c1_x + 9.0, r2_dot_y, 2.2, mem_dot);
+                    draw_text(rt, "MEM", &self.fmt_label, c1_x + 15.0, r2_top, c1_x + 41.0, r2_bot, &label_brush);
+                    let mem_pct = format!("{:.0}%", snap.mem_usage.round());
+                    let mem_brush = pick_usage_brush(snap.mem_usage, &text_brush, &warn_brush, &crit_brush);
+                    draw_text_tabular(
+                        rt,
+                        &self.dwrite_factory,
+                        &self.typography,
+                        &mem_pct,
+                        &self.fmt_val_right,
+                        c1_x + 41.0,
+                        r2_top,
+                        c1_x + 74.0,
+                        r2_bot,
+                        mem_brush,
+                        false,
+                    );
+                    let mem_gb = format!("{:.1}G", snap.mem_used_gb);
+                    draw_text_tabular(
+                        rt,
+                        &self.dwrite_factory,
+                        &self.typography,
+                        &mem_gb,
+                        &self.fmt_sub_right,
+                        c1_x + 75.0,
+                        r2_top,
+                        c1_x + 112.0,
+                        r2_bot,
+                        &sub_brush,
+                        false,
+                    );
+
+                    // 胶囊 #2：图形核心 (GPU + VRM/TMP)，x = 127..245 (w=118)
+                    let c2_x = 127.0_f32;
+                    let c2_w = 118.0_f32;
+                    draw_micro_pill(rt, c2_x, c2_w, &pill_fill, &pill_stroke);
+
+                    let gpu_dot = pick_combined_dot_brush(
+                        snap.gpu_usage,
+                        snap.gpu_temp,
+                        &cpu_accent_brush,
+                        &warn_brush,
+                        &crit_brush,
+                        &muted_brush,
+                    );
+                    draw_dot(rt, c2_x + 9.0, r1_dot_y, 2.2, gpu_dot);
+                    draw_text(rt, "GPU", &self.fmt_label, c2_x + 15.0, r1_top, c2_x + 41.0, r1_bot, &label_brush);
                     let gpu_pct = match snap.gpu_usage {
-                        Some(u) => format!("{:>2.0}%", u.round()),
+                        Some(u) => format!("{:.0}%", u.round()),
                         None => "--%".to_string(),
                     };
                     let gpu_brush = match snap.gpu_usage {
                         Some(u) => pick_usage_brush(u, &text_brush, &warn_brush, &crit_brush),
-                        None => &sub_brush,
+                        None => &muted_brush,
                     };
-                    draw_text(rt, &gpu_pct, &self.fmt_val_right, 149.0, 4.0, 183.0, 19.0, gpu_brush);
-
+                    draw_text_tabular(
+                        rt,
+                        &self.dwrite_factory,
+                        &self.typography,
+                        &gpu_pct,
+                        &self.fmt_val_right,
+                        c2_x + 41.0,
+                        r1_top,
+                        c2_x + 74.0,
+                        r1_bot,
+                        gpu_brush,
+                        false,
+                    );
+                    draw_temp_glow(rt, snap.gpu_temp, c2_x + 76.0, 5.5, c2_x + 113.0, 19.0, &pal)?;
                     let gpu_t_str = fmt_temp(snap.gpu_temp);
                     let gpu_t_brush = pick_temp_brush(snap.gpu_temp, &sub_brush, &warn_brush, &crit_brush);
-                    draw_text(rt, &gpu_t_str, &self.fmt_sub_right, 183.0, 4.0, 226.0, 19.0, gpu_t_brush);
+                    draw_text_tabular(
+                        rt,
+                        &self.dwrite_factory,
+                        &self.typography,
+                        &gpu_t_str,
+                        &self.fmt_sub_right,
+                        c2_x + 75.0,
+                        r1_top,
+                        c2_x + 112.0,
+                        r1_bot,
+                        gpu_t_brush,
+                        false,
+                    );
 
                     if let (Some(used), Some(total)) = (snap.gpu_vram_used_gb, snap.gpu_vram_total_gb) {
-                        draw_text(rt, "VRM", &self.fmt_label, 123.0, 21.0, 149.0, 36.0, &label_brush);
+                        let vram_pct = if total > 0.0 { (used / total) * 100.0 } else { 0.0 };
+                        let vram_dot = pick_usage_brush(vram_pct, &mem_accent_brush, &warn_brush, &crit_brush);
+                        draw_dot(rt, c2_x + 9.0, r2_dot_y, 2.2, vram_dot);
+                        draw_text(rt, "VRM", &self.fmt_label, c2_x + 15.0, r2_top, c2_x + 42.0, r2_bot, &label_brush);
                         let vram_str = format!("{:.1}/{:.0}G", used, total);
-                        draw_text(rt, &vram_str, &self.fmt_sub_right, 149.0, 21.0, 226.0, 36.0, &sub_brush);
+                        draw_text_tabular(
+                            rt,
+                            &self.dwrite_factory,
+                            &self.typography,
+                            &vram_str,
+                            &self.fmt_sub_right,
+                            c2_x + 43.0,
+                            r2_top,
+                            c2_x + 112.0,
+                            r2_bot,
+                            &sub_brush,
+                            false,
+                        );
                     } else {
-                        draw_text(rt, "TMP", &self.fmt_label, 123.0, 21.0, 149.0, 36.0, &label_brush);
-                        draw_text(rt, snap.thermal_source, &self.fmt_sub_right, 149.0, 21.0, 226.0, 36.0, &sub_brush);
+                        draw_dot(rt, c2_x + 9.0, r2_dot_y, 2.2, &muted_brush);
+                        draw_text(rt, "TMP", &self.fmt_label, c2_x + 15.0, r2_top, c2_x + 42.0, r2_bot, &label_brush);
+                        draw_text_tabular(
+                            rt,
+                            &self.dwrite_factory,
+                            &self.typography,
+                            snap.thermal_source,
+                            &self.fmt_sub_right,
+                            c2_x + 43.0,
+                            r2_top,
+                            c2_x + 112.0,
+                            r2_bot,
+                            &sub_brush,
+                            false,
+                        );
                     }
 
+                    // 胶囊 #3：实时网络，x = 250..336 (w=86)
                     if show_network {
-                        rt.DrawLine(
-                            D2D_POINT_2F { x: 232.0, y: 8.0 },
-                            D2D_POINT_2F { x: 232.0, y: 32.0 },
-                            &div_brush,
-                            1.0,
-                            None,
-                        );
+                        let c3_x = 250.0_f32;
+                        let c3_w = 86.0_f32;
+                        draw_micro_pill(rt, c3_x, c3_w, &pill_fill, &pill_stroke);
 
-                        draw_text(rt, "↑", &self.fmt_label, 238.0, 4.0, 250.0, 19.0, &label_brush);
+                        draw_text(rt, "↑", &self.fmt_label, c3_x + 7.0, r1_top, c3_x + 17.0, r1_bot, &mem_accent_brush);
                         let up_str = fmt_speed(snap.net_up_bps);
                         let up_brush = if snap.net_up_bps >= 1024.0 {
                             &text_brush
                         } else {
                             &sub_brush
                         };
-                        draw_text(rt, &up_str, &self.fmt_sub_right, 250.0, 4.0, 312.0, 19.0, up_brush);
+                        draw_text_tabular(
+                            rt,
+                            &self.dwrite_factory,
+                            &self.typography,
+                            &up_str,
+                            &self.fmt_sub_right,
+                            c3_x + 18.0,
+                            r1_top,
+                            c3_x + 79.0,
+                            r1_bot,
+                            up_brush,
+                            false,
+                        );
 
-                        draw_text(rt, "↓", &self.fmt_label, 238.0, 21.0, 250.0, 36.0, &label_brush);
+                        draw_text(rt, "↓", &self.fmt_label, c3_x + 7.0, r2_top, c3_x + 17.0, r2_bot, &cpu_accent_brush);
                         let down_str = fmt_speed(snap.net_down_bps);
                         let down_brush = if snap.net_down_bps >= 1024.0 {
                             &text_brush
                         } else {
                             &sub_brush
                         };
-                        draw_text(rt, &down_str, &self.fmt_sub_right, 250.0, 21.0, 312.0, 36.0, down_brush);
+                        draw_text_tabular(
+                            rt,
+                            &self.dwrite_factory,
+                            &self.typography,
+                            &down_str,
+                            &self.fmt_sub_right,
+                            c3_x + 18.0,
+                            r2_top,
+                            c3_x + 79.0,
+                            r2_bot,
+                            down_brush,
+                            false,
+                        );
                     }
-                }
-                LayoutMode::Single => {
-                    let cpu_t = fmt_temp(snap.cpu_temp);
-                    let gpu_u = match snap.gpu_usage {
-                        Some(u) => format!("{:.0}%", u.round()),
-                        None => "--".to_string(),
-                    };
-                    let gpu_t = fmt_temp(snap.gpu_temp);
-                    let mut line = format!(
-                        "CPU {:.0}% {}  |  MEM {:.0}%  |  GPU {} {}",
-                        snap.cpu_usage.round(),
-                        cpu_t,
-                        snap.mem_usage.round(),
-                        gpu_u,
-                        gpu_t
-                    );
-                    if show_network {
-                        line.push_str(&format!(
-                            "  |  ↑ {}  ↓ {}",
-                            fmt_speed(snap.net_up_bps),
-                            fmt_speed(snap.net_down_bps)
-                        ));
-                    }
-                    draw_text(
-                        rt,
-                        &line,
-                        &self.fmt_single_left,
-                        10.0,
-                        2.0,
-                        lw - 8.0,
-                        lh - 2.0,
-                        &text_brush,
-                    );
                 }
             }
 
@@ -630,6 +749,94 @@ fn pick_temp_brush<'a>(
         Some(t) if t >= 75.0 => warn,
         _ => normal,
     }
+}
+
+fn pick_combined_dot_brush<'a>(
+    usage: Option<f32>,
+    temp: Option<f32>,
+    accent: &'a ID2D1SolidColorBrush,
+    warn: &'a ID2D1SolidColorBrush,
+    crit: &'a ID2D1SolidColorBrush,
+    muted: &'a ID2D1SolidColorBrush,
+) -> &'a ID2D1SolidColorBrush {
+    if matches!(usage, Some(u) if u >= 95.0) || matches!(temp, Some(t) if t >= 85.0) {
+        crit
+    } else if matches!(usage, Some(u) if u >= 85.0) || matches!(temp, Some(t) if t >= 75.0) {
+        warn
+    } else if usage.is_some() || temp.is_some() {
+        accent
+    } else {
+        muted
+    }
+}
+
+unsafe fn draw_micro_pill(
+    rt: &ID2D1DCRenderTarget,
+    x: f32,
+    w: f32,
+    fill: &ID2D1SolidColorBrush,
+    stroke: &ID2D1SolidColorBrush,
+) {
+    let rr = D2D1_ROUNDED_RECT {
+        rect: D2D_RECT_F {
+            left: x + 0.5,
+            top: 3.5,
+            right: x + w - 0.5,
+            bottom: 36.5,
+        },
+        radiusX: 7.0,
+        radiusY: 7.0,
+    };
+    rt.FillRoundedRectangle(&rr, fill);
+    rt.DrawRoundedRectangle(&rr, stroke, 1.0, None);
+}
+
+unsafe fn draw_dot(
+    rt: &ID2D1DCRenderTarget,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    brush: &ID2D1SolidColorBrush,
+) {
+    rt.FillEllipse(
+        &D2D1_ELLIPSE {
+            point: D2D_POINT_2F { x: cx, y: cy },
+            radiusX: radius,
+            radiusY: radius,
+        },
+        brush,
+    );
+}
+
+unsafe fn draw_temp_glow(
+    rt: &ID2D1DCRenderTarget,
+    temp: Option<f32>,
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+    pal: &Palette,
+) -> windows::core::Result<()> {
+    let base = match temp {
+        Some(t) if t >= 85.0 => pal.crit,
+        Some(t) if t >= 75.0 => pal.warn,
+        _ => return Ok(()),
+    };
+    let glow_brush = rt.CreateSolidColorBrush(&D2D1_COLOR_F { a: 0.16, ..base }, None)?;
+    rt.FillRoundedRectangle(
+        &D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left,
+                top,
+                right,
+                bottom,
+            },
+            radiusX: 4.5,
+            radiusY: 4.5,
+        },
+        &glow_brush,
+    );
+    Ok(())
 }
 
 pub(crate) unsafe fn create_vertical_gradient_brush(
@@ -782,6 +989,12 @@ mod tests {
     fn test_mini_logical_size() {
         assert_eq!(TaskbarRenderer::logical_size(LayoutMode::Mini, false), (92.0, 40.0));
         assert_eq!(TaskbarRenderer::logical_size(LayoutMode::Mini, true), (92.0, 40.0));
+    }
+
+    #[test]
+    fn test_compact_logical_sizes() {
+        assert_eq!(TaskbarRenderer::logical_size(LayoutMode::Compact, false), (249.0, 40.0));
+        assert_eq!(TaskbarRenderer::logical_size(LayoutMode::Compact, true), (340.0, 40.0));
     }
 
     #[test]

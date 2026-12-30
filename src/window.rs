@@ -58,7 +58,6 @@ const TASKMGR_DEBOUNCE: Duration = Duration::from_millis(500);
 
 const CMD_OPEN_TASKMGR: usize = 1000;
 const CMD_LAYOUT_COMPACT: usize = 1001;
-const CMD_LAYOUT_SINGLE: usize = 1002;
 const CMD_TOGGLE_NETWORK: usize = 1003;
 const CMD_DOCK_LEFT: usize = 1004;
 const CMD_DOCK_RIGHT: usize = 1005;
@@ -507,16 +506,6 @@ impl AppState {
                     MF_UNCHECKED.0
                 },
             );
-            append_item(
-                menu,
-                CMD_LAYOUT_SINGLE,
-                "单行精简模式",
-                if self.config.layout == LayoutMode::Single {
-                    MF_CHECKED.0
-                } else {
-                    MF_UNCHECKED.0
-                },
-            );
             let net_checked = if self.config.show_network {
                 MF_CHECKED.0
             } else {
@@ -527,7 +516,7 @@ impl AppState {
             } else {
                 net_checked
             };
-            append_item(menu, CMD_TOGGLE_NETWORK, "显示网络速度（完整模式）", net_flags);
+            append_item(menu, CMD_TOGGLE_NETWORK, "显示网络速度（双行模式）", net_flags);
             append_item(
                 menu,
                 CMD_TOGGLE_FLYOUT,
@@ -683,12 +672,6 @@ impl AppState {
             CMD_LAYOUT_COMPACT => {
                 self.force_hide_flyout(hwnd);
                 self.config.layout = LayoutMode::Compact;
-                save_config(&self.config);
-                self.sync_position_and_render(hwnd, true, false);
-            }
-            CMD_LAYOUT_SINGLE => {
-                self.force_hide_flyout(hwnd);
-                self.config.layout = LayoutMode::Single;
                 save_config(&self.config);
                 self.sync_position_and_render(hwnd, true, false);
             }

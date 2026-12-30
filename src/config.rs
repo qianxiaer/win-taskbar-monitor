@@ -25,12 +25,23 @@ fn default_true() -> bool {
 pub enum LayoutMode {
     Mini,
     Compact,
-    Single,
 }
 
 impl Default for LayoutMode {
     fn default() -> Self {
         Self::Mini
+    }
+}
+
+fn deserialize_layout_mode<'de, D>(deserializer: D) -> Result<LayoutMode, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = String::deserialize(deserializer)?;
+    match raw.as_str() {
+        "Mini" => Ok(LayoutMode::Mini),
+        "Compact" | "Single" => Ok(LayoutMode::Compact),
+        _ => Ok(LayoutMode::default()),
     }
 }
 
@@ -50,6 +61,7 @@ impl Default for DockSide {
 #[serde(default)]
 pub struct AppConfig {
     pub refresh_ms: u64,
+    #[serde(deserialize_with = "deserialize_layout_mode")]
     pub layout: LayoutMode,
     pub dock_side: DockSide,
     pub offset_x: i32,
@@ -242,5 +254,24 @@ mod tests {
         assert!(!cfg.show_hover_flyout);
         assert!(!cfg.show_network);
         assert_eq!(cfg.config_version, 1);
+    }
+
+    #[test]
+    fn test_v1_single_layout_gracefully_falls_back_to_compact() {
+        let single_json = r#"{
+            "refresh_ms": 2000,
+            "layout": "Single",
+            "dock_side": "Right",
+            "offset_x": 10,
+            "show_network": true,
+            "show_hover_flyout": true,
+            "config_version": 1
+        }"#;
+        let (cfg, migrated) = load_config_from_str(single_json).expect("Single json should parse");
+        assert!(!migrated);
+        assert_eq!(cfg.layout, LayoutMode::Compact);
+        assert_eq!(cfg.dock_side, DockSide::Right);
+        assert_eq!(cfg.refresh_ms, 2000);
+        assert_eq!(cfg.offset_x, 10);
     }
 }
